@@ -8,7 +8,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 - Docs only: a private file was removed from the repository.
 
-## [Unreleased]
+## [0.23.4] - 2026-12-17
 
 - Dependency: `dirty-ranges` `=0.1.2` to `=0.1.41` (additive upstream; suite 322/322). CI: the e2e jobs build commy 0.34.0 (was 0.29.0); 17/17 e2e green locally against it.
 
