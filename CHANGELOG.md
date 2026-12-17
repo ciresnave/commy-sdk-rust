@@ -4,6 +4,10 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [Unreleased]
+
+- Docs only: a private file was removed from the repository.
+
 ## [0.23.2] - 2026-12-17
 
 - CI: the `deny` job runs cargo-deny from the checksummed release binary of CodeRipper's composite action (no Docker Hub pull).
@@ -111,18 +115,6 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 - The `logging` feature, and the `tracing` and `tracing-subscriber` dependencies behind it: nothing in the crate used them.
 - `CommyError::MemoryMappingError`: nothing constructed it.
-
-## [0.17.3]
-
-### Changed
-
-- Docs only: a due-diligence document was extended.
-
-## [0.17.2]
-
-### Added
-
-- Docs only: a due-diligence document (AI-assisted, not legal advice).
 
 ## [0.17.1]
 
