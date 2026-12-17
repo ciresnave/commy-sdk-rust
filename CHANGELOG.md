@@ -4,6 +4,10 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [0.23.3] - 2026-12-17
+
+- Docs only: a private file was removed from the repository.
+
 ## [0.23.2] - 2026-12-17
 
 - CI: the `deny` job runs cargo-deny from the checksummed release binary of CodeRipper's composite action (no Docker Hub pull).
@@ -111,20 +115,6 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 - The `logging` feature, and the `tracing` and `tracing-subscriber` dependencies behind it: nothing in the crate used them.
 - `CommyError::MemoryMappingError`: nothing constructed it.
-
-## [0.17.3]
-
-### Changed
-
-- Docs only: `docs/PATENT-SWEEP.md` now reads the claims of the checkpointing hits it had listed unread (US 9,256,496,
-  8,880,473, 9,792,182): all clear. Continuation 10,310,754 is still unread.
-
-## [0.17.2]
-
-### Added
-
-- Docs only: `docs/PATENT-SWEEP.md`, the patent sweep of 0.17.1 (AI-assisted due diligence, not legal
-  advice). One hit is `needs-review`: the opt-in write trap, which is `dirty-ranges`' code.
 
 ## [0.17.1]
 
