@@ -3,6 +3,37 @@
 The crate is pre-1.0: the minor number is the breaking one. Each section below is one breaking step; apply them in order.
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed in each version.
 
+## 0.22 to 0.23.0 (breaking)
+
+`ClientMessage` and `ServerMessage` gain `ReadAudit` / `AuditEvents` variants and are not `#[non_exhaustive]`: an exhaustive `match` on either
+needs an arm or a wildcard. New: `Session::read_audit(after, limit)` (needs `tenant:admin`; commy 0.28+).
+
+## 0.21 to 0.22.0 (breaking)
+
+`AuthCredentials` gains the `Mtls` variant: an exhaustive `match` on it needs a new arm. New: `AuthCredentials::Mtls` (`auth::mtls()`) and
+`Client::with_tls_client_identity(cert_chain_pem, key_pem)`; `Mtls` on a client with no identity is refused before sending.
+
+## 0.20 to 0.21.0 (breaking)
+
+`commy-wire` 0.5 becomes 0.6. If your code names `commy_wire` (for example `ClientMessage::Authenticate` holds a `commy_wire::Authenticate`),
+move it to 0.6 too.
+
+## 0.19 to 0.20.0 (breaking)
+
+`chrono` is replaced by `jiff`: `AuthContext::authenticated_at`, `VariableMetadata::created_at` and `ClientState::last_activity` are now
+`jiff::Timestamp` (build one with `jiff::Timestamp::now()` or `"2026-11-19T01:02:03Z".parse()`; the serde form is the same RFC 3339 string).
+`ServerMessage::Service` gains `size: Option<u64>`: a literal needs `size: None`.
+
+## 0.18 to 0.19.0 (breaking)
+
+The new `request_id: Option<String>` field: add `request_id: None` where you build `ClientMessage::{CreateTenant, DeleteTenant, CreateService,
+GetService, DeleteService, Heartbeat}` or `ServerMessage::{Service, TenantResult, Heartbeat}`, and `..` where you match them without it. Code that only
+calls `Client` and `Session` methods is unaffected.
+
+## 0.17 to 0.18.0 (breaking)
+
+The `logging` feature (and its `tracing` dependencies) and `CommyError::MemoryMappingError` are removed; nothing used them.
+
 ## 0.16 to 0.17.0 (breaking)
 
 The virtual-file layer is removed. It never reached the server (`commy-wire` has no such messages, and the Commy server answers

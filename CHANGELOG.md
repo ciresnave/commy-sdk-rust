@@ -4,6 +4,10 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [Unreleased]
+
+- Docs only: `MIGRATION_GUIDE.md` now covers 0.17 to 0.23 (one section per breaking release).
+
 ## [0.23.3] - 2026-12-17
 
 - Docs only: a private file was removed from the repository.
