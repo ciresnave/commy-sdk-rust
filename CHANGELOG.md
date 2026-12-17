@@ -116,15 +116,13 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ### Changed
 
-- Docs only: `docs/PATENT-SWEEP.md` now reads the claims of the checkpointing hits it had listed unread (US 9,256,496,
-  8,880,473, 9,792,182): all clear. Continuation 10,310,754 is still unread.
+- Docs only: a due-diligence document was extended.
 
 ## [0.17.2]
 
 ### Added
 
-- Docs only: `docs/PATENT-SWEEP.md`, the patent sweep of 0.17.1 (AI-assisted due diligence, not legal
-  advice). One hit is `needs-review`: the opt-in write trap, which is `dirty-ranges`' code.
+- Docs only: a due-diligence document (AI-assisted, not legal advice).
 
 ## [0.17.1]
 
