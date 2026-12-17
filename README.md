@@ -12,7 +12,7 @@ minor version may break the API (see [CHANGELOG.md](CHANGELOG.md)). What has bee
 
 ```toml
 [dependencies]
-commy-sdk-rust = "0.18"
+commy-sdk-rust = "0.23"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -72,7 +72,7 @@ the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` m
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | local mapping, remote mirror, change detection, rotation |
 | [API.md](API.md) | the `Session` and `Client` methods, errors and permissions |
-| [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) | moving from 0.14 and earlier |
+| [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) | moving between versions, one section per breaking release (0.14 and later) |
 | [PLATFORMS.md](PLATFORMS.md) | which OS and architecture each claim was run on |
 | [examples/README.md](examples/README.md) | the runnable examples |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
