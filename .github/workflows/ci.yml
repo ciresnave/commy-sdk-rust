@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ciresnave/commy
-          ref: b17197bd1812842441c3fa61fc3c566c72852543 # commy 0.29.0
+          ref: 11bc5b94e9a974103a670655f634252d363abcee # commy 0.34.0
           path: commy
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ciresnave/commy
-          ref: b17197bd1812842441c3fa61fc3c566c72852543 # commy 0.29.0
+          ref: 11bc5b94e9a974103a670655f634252d363abcee # commy 0.34.0
           path: commy
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:

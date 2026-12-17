@@ -69,7 +69,7 @@ path = "tests/tenant_server_behavior_tests.rs"
 
 [dependencies]
 commy-wire = "0.6"
-dirty-ranges = "=0.1.2"
+dirty-ranges = "=0.1.41"
 page_size = "0.6"
 zeroize = "1.9"
 

@@ -335,9 +335,9 @@ dependencies = [
 
 [[package]]
 name = "dirty-ranges"
-version = "0.1.2"
+version = "0.1.41"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d107eadde74ddb81e7261a105394783981f39a8f18bb4477c8edacd207ce5e6b"
+checksum = "20907d8e50ea3fdb82de43204de08830e5222927fb85334198080535da9ba607"
 dependencies = [
  "libc",
  "loom",
