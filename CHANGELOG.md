@@ -6,7 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [Unreleased]
 
-- Docs only: `MIGRATION_GUIDE.md` now covers 0.17 to 0.23 (one section per breaking release).
+- Docs only: `MIGRATION_GUIDE.md` now covers 0.17 to 0.23 (one section per breaking release). `docs/MUTATION.md`: the cargo-mutants record (543 mutants; 273 caught, 102 missed, 75 timeouts, 93 unviable), with two new unit tests for the misses `get_auth_context` and `is_push`.
 
 ## [0.23.3] - 2026-12-17
 

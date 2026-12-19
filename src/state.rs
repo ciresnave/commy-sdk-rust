@@ -137,6 +137,17 @@ mod tests {
     }
 
     #[test]
+    fn get_auth_context_returns_the_stored_context_and_none_for_others() {
+        let mut state = ClientState::new("client_1".to_string());
+        state.add_auth_context(
+            "tenant_1".to_string(),
+            AuthContext::new("tenant_1".to_string(), vec!["read".to_string()]),
+        );
+        assert!(state.get_auth_context("tenant_1").is_some());
+        assert!(state.get_auth_context("tenant_2").is_none());
+    }
+
+    #[test]
     fn test_touch_updates_activity() {
         let mut state = ClientState::new("client_1".to_string());
         state.last_activity = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
