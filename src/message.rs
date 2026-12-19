@@ -456,6 +456,15 @@ mod tests {
     use crate::error::CommyError;
 
     #[test]
+    fn a_heartbeat_reply_is_not_a_shared_file_push() {
+        let msg = ServerMessage::Heartbeat {
+            timestamp: "2025-01-01T00:00:00Z".to_string(),
+            request_id: None,
+        };
+        assert!(!msg.is_push());
+    }
+
+    #[test]
     fn test_error_code_all_variants_convert_correctly() {
         // NotFound
         let e: CommyError = ErrorCode::NotFound.into();

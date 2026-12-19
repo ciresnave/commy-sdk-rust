@@ -4,6 +4,10 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [0.23.5] - 2026-12-19 (allocated by pm-assist; docs and tests, not breaking)
+
+- Docs only: `MIGRATION_GUIDE.md` now covers 0.17 to 0.23 (one section per breaking release). `docs/MUTATION.md`: the cargo-mutants record (543 mutants; 273 caught, 102 missed, 75 timeouts, 93 unviable), with two new unit tests for the misses `get_auth_context` and `is_push`. CI: the e2e jobs build commy 0.35.0 (was 0.34.0); 17/17 e2e green locally against it.
+
 ## [0.23.3] - 2026-12-17
 
 - Docs only: a private file was removed from the repository.
