@@ -4022,6 +4022,59 @@ mod grant_tests {
         res.unwrap();
     }
 
+    /// Another request's refusal must not become this call's result (mutation misses: the `is_reply(.., || true)` guards).
+    #[tokio::test]
+    async fn create_service_and_create_tenant_ignore_an_error_naming_another_request() {
+        let (c, to, mut from) = client().await;
+        c.inject_auth_for_test("t").await;
+
+        let fut = c.create_service("t", "svc", 64);
+        let drive = async {
+            let ClientMessage::CreateService { request_id, .. } = from.recv().await.unwrap() else {
+                panic!("expected CreateService");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(ServerMessage::Service {
+                service_id: "sid".into(),
+                service_name: "svc".into(),
+                tenant_id: "t".into(),
+                size: None,
+                file_path: None,
+                request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "sid");
+
+        let fut = c.create_tenant("t2", "Tenant Two");
+        let drive = async {
+            let ClientMessage::CreateTenant { request_id, .. } = from.recv().await.unwrap() else {
+                panic!("expected CreateTenant");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(ServerMessage::TenantResult {
+                success: true,
+                tenant_id: "t2".into(),
+                message: String::new(),
+                request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "t2");
+    }
+
     #[tokio::test]
     async fn an_error_naming_this_request_and_new_wire_codes_reach_the_caller() {
         let (c, to, mut from) = client().await;
