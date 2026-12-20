@@ -4022,6 +4022,125 @@ mod grant_tests {
         res.unwrap();
     }
 
+    /// Another request's refusal must not become this call's result (mutation misses: the `is_reply(.., || true)` guards).
+    #[tokio::test]
+    async fn create_service_and_create_tenant_ignore_an_error_naming_another_request() {
+        let (c, to, mut from) = client().await;
+        c.inject_auth_for_test("t").await;
+
+        let fut = c.create_service("t", "svc", 64);
+        let drive = async {
+            let ClientMessage::CreateService { request_id, .. } = from.recv().await.unwrap() else {
+                panic!("expected CreateService");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(ServerMessage::Service {
+                service_id: "sid".into(),
+                service_name: "svc".into(),
+                tenant_id: "t".into(),
+                size: None,
+                file_path: None,
+                request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "sid");
+
+        let fut = c.create_tenant("t2", "Tenant Two");
+        let drive = async {
+            let ClientMessage::CreateTenant { request_id, .. } = from.recv().await.unwrap() else {
+                panic!("expected CreateTenant");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(ServerMessage::TenantResult {
+                success: true,
+                tenant_id: "t2".into(),
+                message: String::new(),
+                request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "t2");
+    }
+
+    /// A stale authentication result and another request's refusal must not decide this login
+    /// (mutation misses at the `r.request_id == request_id` and `erid` guards of `_authenticate_impl`).
+    #[tokio::test]
+    async fn authenticate_ignores_a_result_and_an_error_naming_another_request() {
+        let (c, to, mut from) = client().await;
+        let fut = c.authenticate(
+            "tenant_a",
+            crate::message::AuthCredentials::ApiKey { key: "k".into() },
+        );
+        let drive = async {
+            let ClientMessage::Authenticate(a) = from.recv().await.unwrap() else {
+                panic!("expected Authenticate");
+            };
+            let result = |request_id: String, success: bool| {
+                ServerMessage::AuthenticationResult(commy_wire::AuthenticationResult {
+                    request_id,
+                    success,
+                    message: "m".to_string(),
+                    server_version: "0.1.0".to_string(),
+                    client_id: None,
+                    permissions: None,
+                    expires_in_seconds: None,
+                })
+            };
+            to.send(result("another-request".into(), false)).unwrap();
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(result(a.request_id, true)).unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(res.is_ok(), "{res:?}");
+    }
+
+    #[tokio::test]
+    async fn get_service_ignores_an_error_naming_another_request() {
+        let (c, to, mut from) = client().await;
+        c.inject_auth_for_test("t").await;
+        let fut = c.get_service("t", "svc");
+        let drive = async {
+            let ClientMessage::GetService { request_id, .. } = from.recv().await.unwrap() else {
+                panic!("expected GetService");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::NotFound,
+                message: "not yours".into(),
+                request_id: Some("another-request".into()),
+            })
+            .unwrap();
+            to.send(ServerMessage::Service {
+                service_id: "sid".into(),
+                service_name: "svc".into(),
+                tenant_id: "t".into(),
+                size: None,
+                file_path: Some("/f".into()),
+                request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap().id, "sid");
+    }
+
     #[tokio::test]
     async fn an_error_naming_this_request_and_new_wire_codes_reach_the_caller() {
         let (c, to, mut from) = client().await;
