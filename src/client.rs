@@ -2642,6 +2642,86 @@ mod negotiate_tests {
         assert!(from_client.try_recv().is_err(), "no ConfirmLocal expected");
     }
 
+    fn flush_ack(rid: &str, seq: u64) -> ServerMessage {
+        ServerMessage::FlushAck(commy_wire::FlushAck {
+            request_id: rid.to_string(),
+            file_id: 5,
+            seq,
+        })
+    }
+
+    fn foreign_error() -> ServerMessage {
+        ServerMessage::Error {
+            code: crate::message::ErrorCode::PermissionDenied,
+            message: "not yours".into(),
+            request_id: Some("another-request".into()),
+        }
+    }
+
+    /// Mutation misses at the `erid` guard of the offer wait in `negotiate_local_with_timeout`: another
+    /// request's refusal is skipped, one naming this request (or none) is this call's error.
+    #[tokio::test]
+    async fn the_offer_wait_skips_a_foreign_error_and_stops_on_its_own() {
+        let Rig {
+            client,
+            to_client,
+            mut from_client,
+        } = rig().await;
+        let fut = client.negotiate_local("svc");
+        let drive = async {
+            let rid = first_request_id(&mut from_client).await;
+            to_client.send(foreign_error()).unwrap();
+            to_client.send(offer(&rid, None, None)).unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap().file_id, 9);
+
+        let fut = client.negotiate_local("svc");
+        let drive = async {
+            let rid = first_request_id(&mut from_client).await;
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::NotFound,
+                    message: "no such service".into(),
+                    request_id: Some(rid),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
+    }
+
+    /// Mutation misses in `await_flush_ack`: an ack or an error for another request is not this flush's answer.
+    #[tokio::test]
+    async fn await_flush_ack_skips_other_requests_and_reports_its_own_error() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        let guard = client.connection.read().await;
+        let conn = guard.as_ref().unwrap();
+
+        to_client.send(foreign_error()).unwrap();
+        to_client.send(flush_ack("another-request", 1)).unwrap();
+        to_client.send(flush_ack("mine", 7)).unwrap();
+        let seq = client
+            .await_flush_ack(conn, "svc", "mine", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(seq, 7);
+
+        to_client
+            .send(ServerMessage::Error {
+                code: crate::message::ErrorCode::NotFound,
+                message: "gone".into(),
+                request_id: Some("mine".into()),
+            })
+            .unwrap();
+        let res = client
+            .await_flush_ack(conn, "svc", "mine", Duration::from_secs(2))
+            .await;
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
+    }
+
     #[tokio::test]
     async fn open_remote_never_confirms_a_local_mapping_it_was_offered() {
         // Confirming would make the server treat this client as a local mapper and refuse its range
