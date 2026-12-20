@@ -209,3 +209,5 @@ src/state.rs:80:9: replace ClientState::authenticated_tenants -> Vec<&str> with 
 ## Follow-up runs
 
 - 2026-12-20: `-F "Client::create_service|Client::create_tenant"` after fake-peer tests for create_service, create_tenant, authenticate and get_service ignoring replies that name another request: 17 mutants, 12 caught, 5 timeouts, 0 missed (the misses at client.rs:421 and :543 are closed). The 5 timeouts are whole-function replacements that never talk to the peer, so the test waits and the run kills it.
+
+- 2026-12-20: `-F "negotiate_local_with_timeout|await_flush_ack"` (`--lib`, 60 s timeout) after the offer-wait and flush-ack tests: 26 mutants, 12 caught, 4 missed, 3 unviable, 7 timeouts. The 4 misses were all in the confirm-ack wait (client.rs:858 guard `true`; :867 guard `true`, `false`, and `==` to `!=`); `the_confirm_wait_only_listens_to_its_own_request` covers them and has not been re-measured. The 7 timeouts are guards that make the wait loop run to the 60 s kill.

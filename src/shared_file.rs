@@ -796,6 +796,92 @@ mod tests {
         );
     }
 
+    /// Mutation misses: the bound of `write_into` is the end of the buffer, inclusive.
+    #[test]
+    fn write_into_accepts_a_write_ending_exactly_at_the_end_and_refuses_one_past_it() {
+        let mut buf = [0u8; 4];
+        assert!(write_into(&mut buf, 2, &[1, 2]));
+        assert_eq!(buf, [0, 0, 1, 2]);
+        assert!(!write_into(&mut buf, 3, &[8, 9]));
+        assert_eq!(buf, [0, 0, 1, 2], "a refused write changes nothing");
+        assert!(write_into(&mut buf, 4, &[]));
+    }
+
+    #[test]
+    fn draining_is_reported_and_pending_writes_carry_their_bytes() {
+        let (_d, mut s) = shared(8192);
+        assert!(!s.is_draining());
+        s.set_draining(true);
+        assert!(s.is_draining());
+        s.set_draining(false);
+        s.write_range(100, &[1, 2, 3]).unwrap();
+        assert_eq!(s.take_pending_writes(), vec![(100, vec![1, 2, 3])]);
+        assert!(s.take_pending_writes().is_empty(), "the baseline advanced");
+    }
+
+    #[test]
+    fn ranges_updated_counts_a_range_ending_exactly_at_the_end_of_the_file() {
+        let (_d, mut s) = shared(4096);
+        assert!(s.map.apply_inbound(4095, &[7]));
+        let n = s.on_ranges_updated(&RangesUpdated {
+            file_id: 5,
+            seq: 1,
+            ranges: vec![ByteRange {
+                offset: 4095,
+                len: 1,
+            }],
+        });
+        assert_eq!(n, 1);
+        assert!(s.commit_local().is_empty(), "foreign write echoed back");
+    }
+
+    #[test]
+    fn ranges_updated_rebaselines_exactly_the_range_it_names() {
+        let (_d, mut s) = armed(2 * page(), 64);
+        s.write_range(200, &[1]).unwrap(); // a local write on the same page
+        assert!(s.foreign_write_for_test(100, &[7, 7, 7]));
+        let upd = RangesUpdated {
+            file_id: 5,
+            seq: 3,
+            ranges: vec![ByteRange {
+                offset: 100,
+                len: 3,
+            }],
+        };
+        assert_eq!(s.on_ranges_updated(&upd), 1);
+        assert_eq!(
+            s.commit_local(),
+            vec![vec![ByteRange {
+                offset: 200,
+                len: 1
+            }]],
+            "the neighbouring local write must still be reported"
+        );
+    }
+
+    #[test]
+    fn ranges_updated_rebaselines_the_scanned_tail_beside_and_beyond_the_trapped_pages() {
+        // One trapped page, the rest scanned: the scanner's baseline starts at `scan_base`.
+        let (_d, mut s) = armed(3 * page() + 100, 2); // a pool of 2 pages traps one
+        assert!(s.scan_base > 0, "premise: part of the file is scanned");
+        let base = s.scan_base;
+        // Ranges at the start of the scanned part, exactly where the trapped region ends, and deep in the tail.
+        let region_len = 3 * page();
+        for off in [base, region_len, region_len + 90] {
+            assert!(s.foreign_write_for_test(off as u64, &[7, 7, 7]));
+            let n = s.on_ranges_updated(&RangesUpdated {
+                file_id: 5,
+                seq: 1,
+                ranges: vec![ByteRange {
+                    offset: off as u64,
+                    len: 3,
+                }],
+            });
+            assert_eq!(n, 1, "offset {off}");
+        }
+        assert!(s.commit_local().is_empty(), "foreign writes echoed back");
+    }
+
     #[test]
     fn foreign_write_on_a_dirty_trapped_page_echoes_without_ranges_updated() {
         // Control for the test above.

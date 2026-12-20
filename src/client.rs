@@ -2809,6 +2809,61 @@ mod negotiate_tests {
         assert!(n.local.is_none());
     }
 
+    /// Mutation misses at the confirm wait of `negotiate_local_with_timeout`: an ack or a refusal
+    /// for another request is skipped, and the first answer naming this confirm ends the wait.
+    #[tokio::test]
+    async fn the_confirm_wait_only_listens_to_its_own_request() {
+        // 0: a foreign ack and a foreign refusal are skipped, then our ack enters local mode.
+        // 1: a foreign ack is skipped, then our refusal means WSS.
+        // 2: our refusal ends the wait; the ack after it is never read.
+        for case in 0..3 {
+            let d = tempfile::tempdir().unwrap();
+            let (svc, non) = files(d.path());
+            let Rig {
+                client,
+                to_client,
+                mut from_client,
+            } = rig().await;
+            let fut = client.negotiate_local("svc");
+            let drive = async {
+                let rid = first_request_id(&mut from_client).await;
+                to_client.send(offer(&rid, Some(&svc), Some(&non))).unwrap();
+                let ClientMessage::ConfirmLocal(c) = from_client.recv().await.unwrap() else {
+                    panic!("expected ConfirmLocal");
+                };
+                let ack = |id: String| {
+                    ServerMessage::ConfirmLocalAck(commy_wire::ConfirmLocalAck {
+                        request_id: id,
+                        file_id: 9,
+                    })
+                };
+                let refusal = |id: &str| ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "bad nonce".to_string(),
+                    request_id: Some(id.to_string()),
+                };
+                match case {
+                    0 => {
+                        to_client.send(ack("another-request".into())).unwrap();
+                        to_client.send(refusal("another-request")).unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                    1 => {
+                        to_client.send(ack("another-request".into())).unwrap();
+                        to_client.send(refusal(&c.request_id)).unwrap();
+                    }
+                    _ => {
+                        to_client.send(refusal(&c.request_id)).unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                }
+            };
+            let (res, ()) = tokio::join!(fut, drive);
+            let n = res.unwrap();
+            assert_eq!(n.local.is_some(), case == 0, "case {case}");
+        }
+    }
+
     #[tokio::test]
     async fn unopenable_file_falls_back_without_sending_confirm() {
         let d = tempfile::tempdir().unwrap();
