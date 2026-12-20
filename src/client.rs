@@ -3159,6 +3159,86 @@ mod remote_tests {
         assert_eq!(f.seq(), 6);
     }
 
+    /// Mutation misses in `open_remote_with_timeout`: a frame for another file, a `ResyncDone` or an error for
+    /// another request are not part of this resync; an error naming this resync ends it.
+    #[tokio::test]
+    async fn open_remote_ignores_noise_for_other_files_and_requests() {
+        let (client, to_client, mut from_client) = rig().await;
+        let fut = client.open_remote("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to_client.send(offer(&g.request_id)).unwrap();
+            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+                panic!("expected Resync");
+            };
+            // Noise first: another file's frame, another request's refusal and completion.
+            to_client
+                .send(ServerMessage::Range(RangeFrame {
+                    file_id: 99,
+                    seq: 1,
+                    offset: 0,
+                    data: vec![0xEE; 8],
+                }))
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "not yours".into(),
+                    request_id: Some("another-request".into()),
+                })
+                .unwrap();
+            to_client
+                .send(ServerMessage::ResyncDone(ResyncDone {
+                    request_id: "another-request".into(),
+                    file_id: 4,
+                    seq: 1,
+                    size: 2,
+                }))
+                .unwrap();
+            to_client.send(frame(0, &[1, 2, 3, 4])).unwrap();
+            to_client
+                .send(ServerMessage::ResyncDone(ResyncDone {
+                    request_id: r.request_id,
+                    file_id: 4,
+                    seq: 6,
+                    size: 4,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 4);
+        let shared = client.shared.read().await;
+        let f = shared.get("svc").unwrap();
+        assert_eq!(
+            f.view(),
+            &[1, 2, 3, 4],
+            "only this file's frames, sized by this resync"
+        );
+        drop(shared);
+
+        let fut = client.open_remote("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to_client.send(offer(&g.request_id)).unwrap();
+            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+                panic!("expected Resync");
+            };
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::NotFound,
+                    message: "gone".into(),
+                    request_id: Some(r.request_id),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
+    }
+
     #[tokio::test]
     async fn flush_remote_sends_frames_then_flush_end_with_base_seq_and_adopts_ack() {
         let (client, to_client, mut from_client) = rig().await;
