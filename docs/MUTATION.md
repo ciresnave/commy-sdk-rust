@@ -205,3 +205,7 @@ src/state.rs:65:9: replace ClientState::add_auth_context with ()
 src/state.rs:75:9: replace ClientState::is_authenticated_to -> bool with false
 src/state.rs:80:9: replace ClientState::authenticated_tenants -> Vec<&str> with vec![]
 ```
+
+## Follow-up runs
+
+- 2026-12-20: `-F "Client::create_service|Client::create_tenant"` after fake-peer tests for create_service, create_tenant, authenticate and get_service ignoring replies that name another request: 17 mutants, 12 caught, 5 timeouts, 0 missed (the misses at client.rs:421 and :543 are closed). The 5 timeouts are whole-function replacements that never talk to the peer, so the test waits and the run kills it.
