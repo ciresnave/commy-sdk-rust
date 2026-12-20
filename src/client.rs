@@ -3922,6 +3922,79 @@ mod rotation_tests {
         let (res, ()) = tokio::join!(fut, drive);
         assert_eq!(res.unwrap(), "rot-9");
     }
+
+    /// Mutation misses at the reply guards of `request_rotation`: an acceptance or a refusal for
+    /// another request is skipped; a refusal naming this request is this call's error.
+    #[tokio::test]
+    async fn request_rotation_skips_replies_for_other_requests() {
+        let Rig {
+            client,
+            to_client,
+            mut from_client,
+            ..
+        } = rig().await;
+        let fut = client.request_rotation("svc", RotateReason::Resize, Some(16384), None);
+        let drive = async {
+            let ClientMessage::RotateRequest(r) = from_client.recv().await.unwrap() else {
+                panic!("expected RotateRequest");
+            };
+            to_client
+                .send(ServerMessage::RotationAccepted(RotationAccepted {
+                    request_id: "someone-else".into(),
+                    rotation_id: "rot-other".into(),
+                }))
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "not yours".into(),
+                    request_id: Some("someone-else".into()),
+                })
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "mine".into(),
+                    request_id: Some(r.request_id),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(
+            matches!(res, Err(CommyError::PermissionDenied(_))),
+            "{res:?}"
+        );
+    }
+
+    /// Mutation misses at the guards of `await_rotation_end`: a commit or an abort for another
+    /// rotation is not this rotation's end.
+    #[tokio::test]
+    async fn await_rotation_end_ignores_other_rotations() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client
+            .send(ServerMessage::RotationCommit(commit(
+                "other",
+                RotateReason::Resize,
+            )))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("other")))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        match out {
+            RotationOutcome::Aborted(a) => assert_eq!(a.rotation_id, "mine"),
+            other => panic!("expected Aborted for this rotation, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]

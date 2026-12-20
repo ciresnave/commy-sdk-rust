@@ -40,6 +40,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+A server with a self-signed certificate (a default dev server) is refused until you trust its certificate:
+`Client::new(url).with_tls_root_pem(cert_pem)`. `create_service` returns the new service's id as a `String`.
+
 ## Share bytes
 
 Open the service locally when the server offers a mapping, otherwise as a remote mirror; write, flush, and apply what others flushed.

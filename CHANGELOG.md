@@ -4,6 +4,10 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [Unreleased]
+
+- Tests and docs only: fake-peer tests that frames and replies for other files, requests or rotations are ignored by `open_remote`, the local-file offer wait, the flush-ack wait, `request_rotation` and the rotation-end wait; README notes how to trust a self-signed server certificate. Checked live against the registry commy 0.35.5 server.
+
 ## 0.23.6 - 2026-12-20 (allocated by pm-assist; tests only, not breaking)
 
 - Tests only: fake-peer tests that a reply naming another request is ignored by `create_service`, `create_tenant`, `authenticate` and `get_service` (closes mutation misses; `docs/MUTATION.md`).
