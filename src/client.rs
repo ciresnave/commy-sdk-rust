@@ -4080,7 +4080,10 @@ mod grant_tests {
     #[tokio::test]
     async fn authenticate_ignores_a_result_and_an_error_naming_another_request() {
         let (c, to, mut from) = client().await;
-        let fut = c.authenticate("tenant_a", crate::message::AuthCredentials::ApiKey { key: "k".into() });
+        let fut = c.authenticate(
+            "tenant_a",
+            crate::message::AuthCredentials::ApiKey { key: "k".into() },
+        );
         let drive = async {
             let ClientMessage::Authenticate(a) = from.recv().await.unwrap() else {
                 panic!("expected Authenticate");
