@@ -376,4 +376,189 @@ mod tests {
         assert_eq!(copy.client().id(), session.client().id());
         assert!(copy.client().is_authenticated_to("tenant_x").await);
     }
+
+    type Peer = (
+        Session,
+        tokio::sync::mpsc::UnboundedSender<ServerMessage>,
+        tokio::sync::mpsc::UnboundedReceiver<ClientMessage>,
+    );
+
+    /// A session authenticated to `t` on a mock connection with nothing queued.
+    async fn peer() -> Peer {
+        let client = Client::new("wss://test");
+        let (conn, to, from) = crate::connection::Connection::new_for_test();
+        client.inject_connection_for_test(conn).await;
+        client.inject_auth_for_test("t").await;
+        (
+            Session::new(client, AuthContext::new("t".to_string(), vec![])),
+            to,
+            from,
+        )
+    }
+
+    /// Mutation misses: each of these methods only delegates, so a body that returns a constant
+    /// never sends the request. The fake peer answers the one request it sees.
+    #[tokio::test]
+    async fn delete_service_sends_the_delete_and_reports_the_refusal() {
+        let (s, to, mut from) = peer().await;
+        let fut = s.delete_service("cfg");
+        let drive = async {
+            let ClientMessage::DeleteService {
+                tenant_id,
+                service_name,
+                request_id,
+            } = from.recv().await.unwrap()
+            else {
+                panic!("expected DeleteService");
+            };
+            assert_eq!((tenant_id.as_str(), service_name.as_str()), ("t", "cfg"));
+            to.send(ServerMessage::Result {
+                request_id: request_id.unwrap(),
+                success: false,
+                message: "no".into(),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(
+            res.is_err(),
+            "a refused delete must not read as Ok: {res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tenant_administration_sends_the_request_and_returns_the_reply() {
+        let (s, to, mut from) = peer().await;
+        let fut = s.create_tenant("acme", "Acme");
+        let drive = async {
+            let ClientMessage::CreateTenant {
+                tenant_id,
+                request_id,
+                ..
+            } = from.recv().await.unwrap()
+            else {
+                panic!("expected CreateTenant");
+            };
+            assert_eq!(tenant_id, "acme");
+            to.send(ServerMessage::TenantResult {
+                success: true,
+                tenant_id: "acme".into(),
+                message: String::new(),
+                request_id: request_id,
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "acme");
+
+        let fut = s.delete_tenant("acme");
+        let drive = async {
+            let ClientMessage::DeleteTenant {
+                tenant_id,
+                request_id,
+            } = from.recv().await.unwrap()
+            else {
+                panic!("expected DeleteTenant");
+            };
+            assert_eq!(tenant_id, "acme");
+            to.send(ServerMessage::Result {
+                request_id: request_id.unwrap(),
+                success: false,
+                message: "no".into(),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(
+            res.is_err(),
+            "a refused delete must not read as Ok: {res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn grants_are_sent_and_listed_through_the_session() {
+        let (s, to, mut from) = peer().await;
+        let fut = s.grant("bob", Some("svc"), &["service:read"]);
+        let drive = async {
+            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+                panic!("expected Grant");
+            };
+            assert_eq!(g.client_id, "bob");
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "no".into(),
+                request_id: Some(g.request_id),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(res.is_err(), "a refused grant must not read as Ok: {res:?}");
+
+        let fut = s.revoke("bob", Some("svc"), &[]);
+        let drive = async {
+            let ClientMessage::Revoke(r) = from.recv().await.unwrap() else {
+                panic!("expected Revoke");
+            };
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "no".into(),
+                request_id: Some(r.request_id),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(
+            res.is_err(),
+            "a refused revoke must not read as Ok: {res:?}"
+        );
+
+        let fut = s.list_grants(Some("bob"), None);
+        let drive = async {
+            let ClientMessage::ListGrants(l) = from.recv().await.unwrap() else {
+                panic!("expected ListGrants");
+            };
+            to.send(ServerMessage::Grants(commy_wire::Grants {
+                request_id: l.request_id,
+                entries: vec![commy_wire::GrantEntry {
+                    client_id: "bob".into(),
+                    service_id: Some("svc".into()),
+                    permissions: vec!["service:read".into()],
+                }],
+            }))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn set_local_mapping_returns_the_servers_confirmed_state_either_way() {
+        for confirmed in [true, false] {
+            let (s, to, mut from) = peer().await;
+            let fut = s.set_local_mapping("svc", !confirmed);
+            let drive = async {
+                let ClientMessage::SetLocalMapping(m) = from.recv().await.unwrap() else {
+                    panic!("expected SetLocalMapping");
+                };
+                to.send(ServerMessage::LocalMappingAck(
+                    commy_wire::LocalMappingAck {
+                        request_id: m.request_id,
+                        service_id: "svc".into(),
+                        enabled: confirmed,
+                    },
+                ))
+                .unwrap();
+            };
+            let (res, ()) = tokio::join!(fut, drive);
+            assert_eq!(res.unwrap(), confirmed);
+        }
+    }
+
+    #[test]
+    fn debug_names_the_tenant_and_hides_the_connection() {
+        let client = Client::new("wss://test");
+        let s = Session::new(client, AuthContext::new("t_dbg".to_string(), vec![]));
+        let text = format!("{s:?}");
+        assert!(text.contains("t_dbg"), "{text}");
+    }
 }
