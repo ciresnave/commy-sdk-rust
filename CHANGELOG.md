@@ -6,6 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [0.23.8] - 2026-12-23 (allocated by pm-assist; tests and docs only, not breaking)
 
+- Internal: the system-root handling of the TLS client config is a private function that takes the platform's load result, so its partial-load and no-roots cases are tested; behaviour and the warning text are unchanged. Tests for `local_map` bounds, view, offer and fill-target guards and the text-frame decode.
 - Tests and docs only: fake-peer tests that `Session` passes each call through (tenant and grant calls, shared-service calls, rotation request), that the local-file confirm wait ignores other requests, and `shared_file` bounds and range-rebaseline cases; the mutation record names the seven timeouts of a scoped run.
 
 ## [0.23.7] - 2026-12-21 (allocated by pm-assist; tests and docs only, not breaking)

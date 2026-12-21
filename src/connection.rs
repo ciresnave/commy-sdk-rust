@@ -83,6 +83,35 @@ impl std::fmt::Debug for ClientIdentity {
     }
 }
 
+/// The root store from what the platform's certificate store gave: the usable certificates, and a
+/// warning when some failed to load but others were usable. No usable certificate at all is an error
+/// (the connection could not verify any server).
+fn roots_from_native(
+    native: rustls_native_certs::CertificateResult,
+) -> Result<(rustls::RootCertStore, Option<String>)> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(native.certs);
+    if roots.is_empty() {
+        return Err(CommyError::WebSocketError(match native.errors.first() {
+            Some(first) => format!(
+                "no system root certificates found ({} load errors, first: {})",
+                native.errors.len(),
+                first
+            ),
+            None => "no system root certificates found".to_string(),
+        }));
+    }
+    let warning = native.errors.first().map(|first| {
+        format!(
+            "[Client] {} system root certificates failed to load (first: {}); continuing with {} usable roots",
+            native.errors.len(),
+            first,
+            roots.len()
+        )
+    });
+    Ok((roots, warning))
+}
+
 /// A TLS client config: it trusts only the certificates in `root_pem` (the system roots when
 /// `None`), and presents `identity` when one is given.
 fn client_config(
@@ -107,28 +136,11 @@ fn client_config(
             }
         }
         None => {
-            let native = rustls_native_certs::load_native_certs();
-            roots.add_parsable_certificates(native.certs);
-            if !roots.is_empty() && !native.errors.is_empty() {
-                eprintln!(
-                    "[Client] {} system root certificates failed to load (first: {}); continuing with {} usable roots",
-                    native.errors.len(),
-                    native.errors[0],
-                    roots.len()
-                );
+            let (system, warning) = roots_from_native(rustls_native_certs::load_native_certs())?;
+            if let Some(w) = warning {
+                eprintln!("{w}");
             }
-            if roots.is_empty() && !native.errors.is_empty() {
-                return Err(CommyError::WebSocketError(format!(
-                    "no system root certificates found ({} load errors, first: {})",
-                    native.errors.len(),
-                    native.errors[0]
-                )));
-            }
-            if roots.is_empty() {
-                return Err(CommyError::WebSocketError(
-                    "no system root certificates found".to_string(),
-                ));
-            }
+            roots = system;
         }
     }
     let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
@@ -671,5 +683,80 @@ mod codec_tests {
     fn ping_and_close_are_ignored_and_bad_json_is_dropped() {
         assert!(decode_inbound(Message::Ping(vec![].into())).is_none());
         assert!(decode_inbound(Message::Text("not json".into())).is_none());
+    }
+
+    /// Mutation miss: the text arm of `decode_inbound` turns a valid JSON `ServerMessage` into that message.
+    #[test]
+    fn a_text_frame_with_a_known_message_is_decoded() {
+        let sent = ServerMessage::Result {
+            request_id: "r1".to_string(),
+            success: true,
+            message: "ok".to_string(),
+        };
+        let text = serde_json::to_string(&sent).unwrap();
+        match decode_inbound(Message::Text(text.into())) {
+            Some(ServerMessage::Result {
+                request_id,
+                success,
+                message,
+            }) => assert_eq!(
+                (request_id.as_str(), success, message.as_str()),
+                ("r1", true, "ok")
+            ),
+            other => panic!("expected the Result back, got {other:?}"),
+        }
+    }
+
+    /// Mutation misses in the system-root handling of `client_config`, now `roots_from_native`.
+    fn native(certs: usize, errors: usize) -> rustls_native_certs::CertificateResult {
+        let mut r = rustls_native_certs::CertificateResult::default();
+        for _ in 0..certs {
+            r.certs.push(
+                rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])
+                    .unwrap()
+                    .cert
+                    .der()
+                    .clone(),
+            );
+        }
+        for _ in 0..errors {
+            r.errors.push(rustls_native_certs::Error {
+                context: "test store",
+                kind: rustls_native_certs::ErrorKind::Os("unreadable".into()),
+            });
+        }
+        r
+    }
+
+    fn refused(r: Result<(rustls::RootCertStore, Option<String>)>) -> String {
+        match r {
+            Err(CommyError::WebSocketError(m)) => m,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn system_roots_are_used_and_a_partial_load_is_reported() {
+        let (roots, warning) = roots_from_native(native(2, 0)).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(warning.is_none(), "nothing failed: {warning:?}");
+
+        let (roots, warning) = roots_from_native(native(1, 3)).unwrap();
+        assert_eq!(roots.len(), 1, "the usable root is kept");
+        let w = warning.expect("some certificates failed to load");
+        // The text is what `client_config` printed before the split; pinned once.
+        assert!(
+            w.starts_with("[Client] 3 system root certificates failed to load (first: ")
+                && w.ends_with("); continuing with 1 usable roots"),
+            "{w}"
+        );
+    }
+
+    #[test]
+    fn no_usable_system_root_is_refused_with_the_reason() {
+        let m = refused(roots_from_native(native(0, 2)));
+        assert!(m.contains("2 load errors"), "{m}");
+        let m = refused(roots_from_native(native(0, 0)));
+        assert_eq!(m, "no system root certificates found");
     }
 }
