@@ -433,13 +433,13 @@ mod tests {
         let drive = async {
             let ClientMessage::CreateTenant {
                 tenant_id,
+                tenant_name,
                 request_id,
-                ..
             } = from.recv().await.unwrap()
             else {
                 panic!("expected CreateTenant");
             };
-            assert_eq!(tenant_id, "acme");
+            assert_eq!((tenant_id.as_str(), tenant_name.as_str()), ("acme", "Acme"));
             to.send(ServerMessage::TenantResult {
                 success: true,
                 tenant_id: "acme".into(),
@@ -484,6 +484,8 @@ mod tests {
                 panic!("expected Grant");
             };
             assert_eq!(g.client_id, "bob");
+            assert_eq!(g.service_id.as_deref(), Some("svc"));
+            assert_eq!(g.permissions, ["service:read"]);
             to.send(ServerMessage::Error {
                 code: crate::message::ErrorCode::PermissionDenied,
                 message: "no".into(),
@@ -499,6 +501,9 @@ mod tests {
             let ClientMessage::Revoke(r) = from.recv().await.unwrap() else {
                 panic!("expected Revoke");
             };
+            assert_eq!(r.client_id, "bob");
+            assert_eq!(r.service_id.as_deref(), Some("svc"));
+            assert!(r.permissions.is_empty());
             to.send(ServerMessage::Error {
                 code: crate::message::ErrorCode::PermissionDenied,
                 message: "no".into(),
@@ -517,6 +522,10 @@ mod tests {
             let ClientMessage::ListGrants(l) = from.recv().await.unwrap() else {
                 panic!("expected ListGrants");
             };
+            assert_eq!(
+                (l.client_id.as_deref(), l.service_id.as_deref()),
+                (Some("bob"), None)
+            );
             to.send(ServerMessage::Grants(commy_wire::Grants {
                 request_id: l.request_id,
                 entries: vec![commy_wire::GrantEntry {
@@ -540,6 +549,11 @@ mod tests {
                 let ClientMessage::SetLocalMapping(m) = from.recv().await.unwrap() else {
                     panic!("expected SetLocalMapping");
                 };
+                assert_eq!(
+                    (m.service_id.as_str(), m.enabled),
+                    ("svc", !confirmed),
+                    "the request carries what was asked for, not what is confirmed"
+                );
                 to.send(ServerMessage::LocalMappingAck(
                     commy_wire::LocalMappingAck {
                         request_id: m.request_id,
@@ -688,6 +702,9 @@ mod tests {
             let ClientMessage::RotateRequest(r) = from.recv().await.unwrap() else {
                 panic!("expected RotateRequest");
             };
+            assert_eq!(r.service_id, "svc");
+            assert_eq!(r.reason, commy_wire::RotateReason::Resize);
+            assert_eq!((r.new_size, r.revoke_client_id), (Some(16384), None));
             to.send(ServerMessage::RotationAccepted(
                 commy_wire::RotationAccepted {
                     request_id: r.request_id,
@@ -701,10 +718,13 @@ mod tests {
     }
 
     #[test]
-    fn debug_names_the_tenant_and_hides_the_connection() {
+    fn debug_names_the_tenant_and_client_id_and_not_the_url() {
         let client = Client::new("wss://test");
+        let client_id = client.id().to_string();
         let s = Session::new(client, AuthContext::new("t_dbg".to_string(), vec![]));
         let text = format!("{s:?}");
         assert!(text.contains("t_dbg"), "{text}");
+        assert!(text.contains(&client_id), "{text}");
+        assert!(!text.contains("wss://test"), "the URL is not shown: {text}");
     }
 }

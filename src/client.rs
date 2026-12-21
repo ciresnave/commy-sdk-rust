@@ -2816,7 +2816,9 @@ mod negotiate_tests {
         // 0: a foreign ack and a foreign refusal are skipped, then our ack enters local mode.
         // 1: a foreign ack is skipped, then our refusal means WSS.
         // 2: our refusal ends the wait; the ack after it is never read.
-        for case in 0..3 {
+        // 3: a refusal naming no request is this confirm's refusal.
+        // 4: a push that arrives during the wait is kept for the next poll.
+        for case in 0..5 {
             let d = tempfile::tempdir().unwrap();
             let (svc, non) = files(d.path());
             let Rig {
@@ -2852,15 +2854,49 @@ mod negotiate_tests {
                         to_client.send(ack("another-request".into())).unwrap();
                         to_client.send(refusal(&c.request_id)).unwrap();
                     }
-                    _ => {
+                    2 => {
                         to_client.send(refusal(&c.request_id)).unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                    3 => {
+                        to_client
+                            .send(ServerMessage::Error {
+                                code: crate::message::ErrorCode::PermissionDenied,
+                                message: "bad nonce".to_string(),
+                                request_id: None,
+                            })
+                            .unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                    _ => {
+                        to_client
+                            .send(ServerMessage::RotationPending(
+                                commy_wire::RotationPending {
+                                    rotation_id: "pushed".to_string(),
+                                    service_id: "svc".to_string(),
+                                    file_id: 9,
+                                    deadline_ms: 400,
+                                    fill_ms: 400,
+                                },
+                            ))
+                            .unwrap();
                         to_client.send(ack(c.request_id)).unwrap();
                     }
                 }
             };
             let (res, ()) = tokio::join!(fut, drive);
             let n = res.unwrap();
-            assert_eq!(n.local.is_some(), case == 0, "case {case}");
+            assert_eq!(n.local.is_some(), matches!(case, 0 | 4), "case {case}");
+            if case == 4 {
+                let e = client
+                    .poll_shared_events(Duration::from_millis(200))
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(&e, SharedEvent::RotationPending(p) if p.rotation_id == "pushed"),
+                    "the push seen during the wait must still be delivered: {e:?}"
+                );
+            }
         }
     }
 
