@@ -4086,6 +4086,120 @@ mod rotation_tests {
             other => panic!("expected Aborted for this rotation, got {other:?}"),
         }
     }
+
+    fn loss_for(service: &str) -> ServerMessage {
+        ServerMessage::Loss(Loss {
+            service_id: service.to_string(),
+            file_id: 5,
+            kind: LossKind::Revoked,
+            ranges: vec![],
+        })
+    }
+
+    /// Mutation misses at the loss guard of `await_rotation_end`: another service's loss is not
+    /// ours; this service's loss ends the wait with the mapping dropped.
+    #[tokio::test]
+    async fn await_rotation_end_drops_only_its_own_service_on_a_loss() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client.send(loss_for("another-service")).unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        assert!(matches!(out, RotationOutcome::Aborted(_)), "{out:?}");
+        assert!(client.shared.read().await.contains_key("svc"));
+
+        to_client.send(loss_for("svc")).unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let res = client.await_rotation_end("svc", "mine", bound, false).await;
+        assert!(matches!(res, Err(CommyError::InvalidState(_))), "{res:?}");
+        assert!(!client.shared.read().await.contains_key("svc"));
+    }
+
+    /// Mutation misses at the prepared guard of `await_rotation_end`: only a requester that asked
+    /// to stop on `RotationPrepared` stops, and only for its own rotation.
+    #[tokio::test]
+    async fn await_rotation_end_stops_on_prepared_only_when_asked_and_for_its_rotation() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        // Not asked: a prepared notice is passed over and the abort ends the wait.
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared(
+                "mine", None, 4096,
+            )))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        assert!(matches!(out, RotationOutcome::Aborted(_)), "{out:?}");
+
+        // Asked: another rotation's prepared notice is skipped, ours stops the wait.
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared("other", None, 1)))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared(
+                "mine", None, 4096,
+            )))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, true)
+            .await
+            .unwrap();
+        match out {
+            RotationOutcome::Prepared(r) => {
+                assert_eq!((r.rotation_id.as_str(), r.size), ("mine", 4096))
+            }
+            other => panic!("expected Prepared for this rotation, got {other:?}"),
+        }
+    }
+
+    /// Mutation misses in `apply_event`: prepared and aborted notices are reported as events, and
+    /// a range update that changes nothing is not reported as an update.
+    #[tokio::test]
+    async fn prepared_and_aborted_are_events_and_an_update_for_no_mapped_file_is_none() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared("p", None, 4096)))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::RotationPrepared(p)) if p.rotation_id == "p"
+        ));
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("a")))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::RotationAborted(a)) if a.rotation_id == "a"
+        ));
+        to_client
+            .send(ServerMessage::RangesUpdated(commy_wire::RangesUpdated {
+                file_id: 77,
+                seq: 1,
+                ranges: vec![ByteRange { offset: 0, len: 1 }],
+            }))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::None)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -4854,5 +4968,61 @@ mod grant_tests {
             .await
             .unwrap();
         assert!(matches!(e, SharedEvent::RotationPending(_)), "lost: {e:?}");
+    }
+
+    /// Mutation misses at the reply guards of `grant_round_trip`: an ack or a list for another
+    /// request is not this call's answer.
+    #[tokio::test]
+    async fn grant_replies_for_other_requests_are_not_taken_for_the_answer() {
+        let (c, to, mut from) = client().await;
+        let fut = c.grant("bob", None, &["tenant:read"]);
+        let drive = async {
+            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+                panic!("expected Grant");
+            };
+            to.send(ServerMessage::GrantAck(commy_wire::GrantAck {
+                request_id: "another-request".into(),
+            }))
+            .unwrap();
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "no".into(),
+                request_id: Some(g.request_id),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(res.is_err(), "the refusal is this call's answer: {res:?}");
+
+        let fut = c.list_grants(Some("bob"), None);
+        let drive = async {
+            let ClientMessage::ListGrants(l) = from.recv().await.unwrap() else {
+                panic!("expected ListGrants");
+            };
+            let entry = |id: &str| commy_wire::GrantEntry {
+                client_id: id.into(),
+                service_id: None,
+                permissions: vec!["tenant:read".into()],
+            };
+            to.send(ServerMessage::Grants(commy_wire::Grants {
+                request_id: "another-request".into(),
+                entries: vec![entry("stranger")],
+            }))
+            .unwrap();
+            to.send(ServerMessage::Grants(commy_wire::Grants {
+                request_id: l.request_id,
+                entries: vec![entry("bob"), entry("bob2")],
+            }))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        let entries = res.unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| e.client_id.as_str())
+                .collect::<Vec<_>>(),
+            ["bob", "bob2"]
+        );
     }
 }
