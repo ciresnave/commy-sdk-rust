@@ -5026,3 +5026,70 @@ mod grant_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    /// Mutation misses: `idle_seconds` reports the time since the last activity.
+    #[tokio::test]
+    async fn idle_seconds_reports_the_time_since_the_last_activity() {
+        let client = Client::new("wss://localhost:9000");
+        client.state.write().await.last_activity =
+            jiff::Timestamp::now() - jiff::SignedDuration::from_secs(100);
+        let idle = client.idle_seconds().await;
+        assert!((99..=102).contains(&idle), "{idle}");
+    }
+
+    /// Mutation miss at `abandon`: the list of abandoned ids keeps the newest 64 and drops the oldest.
+    #[test]
+    fn the_abandoned_list_keeps_the_newest_64() {
+        let client = Client::new("wss://localhost:9000");
+        for i in 0..100 {
+            client.abandon(&format!("id-{i}"));
+        }
+        assert!(!client.is_abandoned("id-0"));
+        assert!(!client.is_abandoned("id-35"));
+        assert!(client.is_abandoned("id-36"));
+        assert!(client.is_abandoned("id-99"));
+    }
+
+    /// Mutation misses at the retry bound of `send_message`: with no attempts allowed it fails at
+    /// once; with one allowed it waits out the 1 s backoff and then fails after trying again.
+    #[tokio::test]
+    async fn a_lost_connection_is_retried_only_within_the_attempt_bound() {
+        let mut client = Client::new("wss://127.0.0.1:1");
+        client.max_reconnect_attempts = 0;
+        let t = std::time::Instant::now();
+        let res = client
+            .send_message(ClientMessage::Heartbeat {
+                client_id: "c".into(),
+                request_id: None,
+            })
+            .await;
+        assert!(
+            matches!(res, Err(CommyError::ConnectionLost(m)) if m.contains("after 1 reconnection"))
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "no retry allowed: {:?}",
+            t.elapsed()
+        );
+
+        client.reconnect_attempts.store(0, Ordering::SeqCst);
+        client.max_reconnect_attempts = 1;
+        let t = std::time::Instant::now();
+        let res = client
+            .send_message(ClientMessage::Heartbeat {
+                client_id: "c".into(),
+                request_id: None,
+            })
+            .await;
+        assert!(matches!(res, Err(CommyError::ConnectionLost(_))), "{res:?}");
+        assert!(
+            t.elapsed() >= Duration::from_millis(900),
+            "one retry is allowed, after a 1 s backoff: {:?}",
+            t.elapsed()
+        );
+    }
+}
