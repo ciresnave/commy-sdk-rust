@@ -554,6 +554,152 @@ mod tests {
         }
     }
 
+    fn offer(rid: &str, file_id: u32, files: Option<(&str, &str)>) -> ServerMessage {
+        ServerMessage::ServiceFilePath(commy_wire::ServiceFilePath {
+            request_id: rid.to_string(),
+            service_id: "svc".to_string(),
+            file_id,
+            path: files.map(|f| f.0.to_string()),
+            nonce_path: files.map(|f| f.1.to_string()),
+        })
+    }
+
+    fn range(offset: u64, data: &[u8]) -> ServerMessage {
+        ServerMessage::Range(commy_wire::RangeFrame {
+            file_id: 4,
+            seq: 6,
+            offset,
+            data: data.to_vec(),
+        })
+    }
+
+    /// Mutation misses: `open_remote`, `shared_write`, `shared_read`, `flush_shared` and
+    /// `poll_shared_updates` only delegate, so a constant body skips the peer or changes the answer.
+    #[tokio::test]
+    async fn a_remote_service_opens_is_written_read_flushed_and_polled_through_the_session() {
+        let (s, to, mut from) = peer().await;
+        let fut = s.open_remote("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to.send(offer(&g.request_id, 4, None)).unwrap();
+            let ClientMessage::Resync(r) = from.recv().await.unwrap() else {
+                panic!("expected Resync");
+            };
+            to.send(range(0, &[1, 2, 3, 4])).unwrap();
+            to.send(ServerMessage::ResyncDone(commy_wire::ResyncDone {
+                request_id: r.request_id,
+                file_id: 4,
+                seq: 6,
+                size: 4,
+            }))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 4);
+
+        assert_eq!(s.shared_read("svc", 0, 4).await.unwrap(), [1, 2, 3, 4]);
+        s.shared_write("svc", 1, &[9, 9]).await.unwrap();
+        assert_eq!(s.shared_read("svc", 0, 4).await.unwrap(), [1, 9, 9, 4]);
+        assert!(s.shared_write("svc", 3, &[1, 1]).await.is_err());
+
+        let fut = s.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::Range(f) = from.recv().await.unwrap() else {
+                panic!("expected a Range frame");
+            };
+            assert_eq!((f.file_id, f.offset, f.data), (4, 1, vec![9, 9]));
+            let ClientMessage::FlushEnd(e) = from.recv().await.unwrap() else {
+                panic!("expected FlushEnd");
+            };
+            to.send(ServerMessage::FlushAck(commy_wire::FlushAck {
+                request_id: e.request_id,
+                file_id: 4,
+                seq: 11,
+            }))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 11);
+
+        assert!(
+            !s.poll_shared_updates(Duration::from_millis(20))
+                .await
+                .unwrap(),
+            "nothing arrived"
+        );
+        // Newer than the flush ack's seq (11), so it is applied, not dropped as stale.
+        to.send(ServerMessage::Range(commy_wire::RangeFrame {
+            file_id: 4,
+            seq: 12,
+            offset: 0,
+            data: vec![5],
+        }))
+        .unwrap();
+        assert!(s
+            .poll_shared_updates(Duration::from_millis(200))
+            .await
+            .unwrap());
+        assert_eq!(s.shared_read("svc", 0, 1).await.unwrap(), [5]);
+    }
+
+    #[tokio::test]
+    async fn open_shared_maps_the_offered_file_and_returns_its_id() {
+        let d = tempfile::tempdir().unwrap();
+        let svc = d.path().join("svc.bin");
+        let non = d.path().join("nonce");
+        std::fs::write(&svc, [0u8; 4096]).unwrap();
+        std::fs::write(&non, "n0nce\n").unwrap();
+        let (svc, non) = (
+            svc.to_string_lossy().into_owned(),
+            non.to_string_lossy().into_owned(),
+        );
+        let (s, to, mut from) = peer().await;
+        let fut = s.open_shared("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to.send(offer(&g.request_id, 9, Some((&svc, &non))))
+                .unwrap();
+            let ClientMessage::ConfirmLocal(c) = from.recv().await.unwrap() else {
+                panic!("expected ConfirmLocal");
+            };
+            to.send(ServerMessage::ConfirmLocalAck(
+                commy_wire::ConfirmLocalAck {
+                    request_id: c.request_id,
+                    file_id: 9,
+                },
+            ))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), Some(9));
+        s.shared_write("svc", 0, &[1]).await.unwrap();
+        assert_eq!(s.shared_read("svc", 0, 1).await.unwrap(), [1]);
+    }
+
+    #[tokio::test]
+    async fn request_rotation_returns_the_rotation_id_through_the_session() {
+        let (s, to, mut from) = peer().await;
+        let fut = s.request_rotation("svc", commy_wire::RotateReason::Resize, Some(16384), None);
+        let drive = async {
+            let ClientMessage::RotateRequest(r) = from.recv().await.unwrap() else {
+                panic!("expected RotateRequest");
+            };
+            to.send(ServerMessage::RotationAccepted(
+                commy_wire::RotationAccepted {
+                    request_id: r.request_id,
+                    rotation_id: "rot-3".into(),
+                },
+            ))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), "rot-3");
+    }
+
     #[test]
     fn debug_names_the_tenant_and_hides_the_connection() {
         let client = Client::new("wss://test");
