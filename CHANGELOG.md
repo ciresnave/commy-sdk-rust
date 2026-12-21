@@ -6,6 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [0.23.8] - 2026-12-23 (allocated by pm-assist; tests and docs only, not breaking)
 
+- README: the Share bytes block says which branch a new service takes and that `set_local_mapping(true)` switches it; the self-signed-certificate note says where the PEM goes and what it is; sizes and return types stated. Checked with two README trials against the registry commy 0.35.5 server (remote mirror and local mapping) and two fresh readers.
 - Internal: the system-root handling of the TLS client config is a private function that takes the platform's load result, so its partial-load and no-roots cases are tested; behaviour and the warning text are unchanged. Tests for `local_map` bounds, view, offer and fill-target guards and the text-frame decode.
 - Tests and docs only: fake-peer tests that `Session` passes each call through (tenant and grant calls, shared-service calls, rotation request), that the local-file confirm wait ignores other requests, and `shared_file` bounds and range-rebaseline cases; the mutation record names the seven timeouts of a scoped run.
 

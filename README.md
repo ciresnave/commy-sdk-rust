@@ -41,7 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A server with a self-signed certificate (a default dev server) is refused until you trust its certificate:
-`Client::new(url).with_tls_root_pem(cert_pem)`. `create_service` returns the new service's id as a `String`.
+`Client::new(url).with_tls_root_pem(cert_pem)`, before `connect()`; `cert_pem` is the certificate's PEM text (a `String` or bytes,
+not a path). `create_service(name, size)` takes the size in bytes and returns the new service's id as a `String`.
 
 ## Share bytes
 
@@ -50,13 +51,18 @@ Open the service locally when the server offers a mapping, otherwise as a remote
 ```rust,no_run
 # use std::time::Duration;
 # async fn f(session: commy_sdk_rust::Session, service_id: String) -> commy_sdk_rust::Result<()> {
+// A new service is closed to local mapping, so `open_shared` returns `None` and you get a remote mirror
+// (changes travel as WSS ranges). After an administrator calls `session.set_local_mapping(&service_id, true)`
+// it returns `Some(file_id)` (a `u32`, the file's id on the server) and the file is mapped straight from the server's machine.
 if session.open_shared(&service_id).await?.is_none() {
     session.open_remote(&service_id).await?; // no local mapping offered: WSS ranges only
 }
 session.shared_write(&service_id, 8, b"hello").await?; // nothing is sent yet
 session.flush_shared(&service_id).await?; // reports the changed ranges to the server
 
-// Other members' writes arrive as range updates; applying them keeps them from echoing back.
+// Other members' writes arrive as range updates; applying them keeps them from echoing back. This applies
+// to both branches: `poll_shared_updates` waits at most the given
+// `Duration` and returns `true` when it applied something (`false`: nothing arrived in time). `shared_read` returns a `Vec<u8>`.
 if session.poll_shared_updates(Duration::from_secs(1)).await? {
     let bytes = session.shared_read(&service_id, 8, 5).await?;
     println!("{bytes:?}");
@@ -65,7 +71,7 @@ if session.poll_shared_updates(Duration::from_secs(1)).await? {
 # }
 ```
 
-A service is closed to local mapping until an administrator opens it with `Session::set_local_mapping(&service_id, true)`.
+A service is closed to local mapping until a member holding `service:admin` on it opens it with `Session::set_local_mapping(&service_id, true)`.
 Resizing a service and removing a member's access replace the file ("rotation"); [ARCHITECTURE.md](ARCHITECTURE.md) explains how
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
 
