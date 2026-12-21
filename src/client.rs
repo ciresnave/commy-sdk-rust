@@ -2642,6 +2642,86 @@ mod negotiate_tests {
         assert!(from_client.try_recv().is_err(), "no ConfirmLocal expected");
     }
 
+    fn flush_ack(rid: &str, seq: u64) -> ServerMessage {
+        ServerMessage::FlushAck(commy_wire::FlushAck {
+            request_id: rid.to_string(),
+            file_id: 5,
+            seq,
+        })
+    }
+
+    fn foreign_error() -> ServerMessage {
+        ServerMessage::Error {
+            code: crate::message::ErrorCode::PermissionDenied,
+            message: "not yours".into(),
+            request_id: Some("another-request".into()),
+        }
+    }
+
+    /// Mutation misses at the `erid` guard of the offer wait in `negotiate_local_with_timeout`: another
+    /// request's refusal is skipped, one naming this request (or none) is this call's error.
+    #[tokio::test]
+    async fn the_offer_wait_skips_a_foreign_error_and_stops_on_its_own() {
+        let Rig {
+            client,
+            to_client,
+            mut from_client,
+        } = rig().await;
+        let fut = client.negotiate_local("svc");
+        let drive = async {
+            let rid = first_request_id(&mut from_client).await;
+            to_client.send(foreign_error()).unwrap();
+            to_client.send(offer(&rid, None, None)).unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap().file_id, 9);
+
+        let fut = client.negotiate_local("svc");
+        let drive = async {
+            let rid = first_request_id(&mut from_client).await;
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::NotFound,
+                    message: "no such service".into(),
+                    request_id: Some(rid),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
+    }
+
+    /// Mutation misses in `await_flush_ack`: an ack or an error for another request is not this flush's answer.
+    #[tokio::test]
+    async fn await_flush_ack_skips_other_requests_and_reports_its_own_error() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        let guard = client.connection.read().await;
+        let conn = guard.as_ref().unwrap();
+
+        to_client.send(foreign_error()).unwrap();
+        to_client.send(flush_ack("another-request", 1)).unwrap();
+        to_client.send(flush_ack("mine", 7)).unwrap();
+        let seq = client
+            .await_flush_ack(conn, "svc", "mine", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(seq, 7);
+
+        to_client
+            .send(ServerMessage::Error {
+                code: crate::message::ErrorCode::NotFound,
+                message: "gone".into(),
+                request_id: Some("mine".into()),
+            })
+            .unwrap();
+        let res = client
+            .await_flush_ack(conn, "svc", "mine", Duration::from_secs(2))
+            .await;
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
+    }
+
     #[tokio::test]
     async fn open_remote_never_confirms_a_local_mapping_it_was_offered() {
         // Confirming would make the server treat this client as a local mapper and refuse its range
@@ -3077,6 +3157,86 @@ mod remote_tests {
         assert!(!f.is_local());
         assert_eq!(f.view(), &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(f.seq(), 6);
+    }
+
+    /// Mutation misses in `open_remote_with_timeout`: a frame for another file, a `ResyncDone` or an error for
+    /// another request are not part of this resync; an error naming this resync ends it.
+    #[tokio::test]
+    async fn open_remote_ignores_noise_for_other_files_and_requests() {
+        let (client, to_client, mut from_client) = rig().await;
+        let fut = client.open_remote("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to_client.send(offer(&g.request_id)).unwrap();
+            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+                panic!("expected Resync");
+            };
+            // Noise first: another file's frame, another request's refusal and completion.
+            to_client
+                .send(ServerMessage::Range(RangeFrame {
+                    file_id: 99,
+                    seq: 1,
+                    offset: 0,
+                    data: vec![0xEE; 8],
+                }))
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "not yours".into(),
+                    request_id: Some("another-request".into()),
+                })
+                .unwrap();
+            to_client
+                .send(ServerMessage::ResyncDone(ResyncDone {
+                    request_id: "another-request".into(),
+                    file_id: 4,
+                    seq: 1,
+                    size: 2,
+                }))
+                .unwrap();
+            to_client.send(frame(0, &[1, 2, 3, 4])).unwrap();
+            to_client
+                .send(ServerMessage::ResyncDone(ResyncDone {
+                    request_id: r.request_id,
+                    file_id: 4,
+                    seq: 6,
+                    size: 4,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 4);
+        let shared = client.shared.read().await;
+        let f = shared.get("svc").unwrap();
+        assert_eq!(
+            f.view(),
+            &[1, 2, 3, 4],
+            "only this file's frames, sized by this resync"
+        );
+        drop(shared);
+
+        let fut = client.open_remote("svc");
+        let drive = async {
+            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+                panic!("expected GetServiceFilePath");
+            };
+            to_client.send(offer(&g.request_id)).unwrap();
+            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+                panic!("expected Resync");
+            };
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::NotFound,
+                    message: "gone".into(),
+                    request_id: Some(r.request_id),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(matches!(res, Err(CommyError::NotFound(_))), "{res:?}");
     }
 
     #[tokio::test]
@@ -3761,6 +3921,79 @@ mod rotation_tests {
         };
         let (res, ()) = tokio::join!(fut, drive);
         assert_eq!(res.unwrap(), "rot-9");
+    }
+
+    /// Mutation misses at the reply guards of `request_rotation`: an acceptance or a refusal for
+    /// another request is skipped; a refusal naming this request is this call's error.
+    #[tokio::test]
+    async fn request_rotation_skips_replies_for_other_requests() {
+        let Rig {
+            client,
+            to_client,
+            mut from_client,
+            ..
+        } = rig().await;
+        let fut = client.request_rotation("svc", RotateReason::Resize, Some(16384), None);
+        let drive = async {
+            let ClientMessage::RotateRequest(r) = from_client.recv().await.unwrap() else {
+                panic!("expected RotateRequest");
+            };
+            to_client
+                .send(ServerMessage::RotationAccepted(RotationAccepted {
+                    request_id: "someone-else".into(),
+                    rotation_id: "rot-other".into(),
+                }))
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "not yours".into(),
+                    request_id: Some("someone-else".into()),
+                })
+                .unwrap();
+            to_client
+                .send(ServerMessage::Error {
+                    code: crate::message::ErrorCode::PermissionDenied,
+                    message: "mine".into(),
+                    request_id: Some(r.request_id),
+                })
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(
+            matches!(res, Err(CommyError::PermissionDenied(_))),
+            "{res:?}"
+        );
+    }
+
+    /// Mutation misses at the guards of `await_rotation_end`: a commit or an abort for another
+    /// rotation is not this rotation's end.
+    #[tokio::test]
+    async fn await_rotation_end_ignores_other_rotations() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client
+            .send(ServerMessage::RotationCommit(commit(
+                "other",
+                RotateReason::Resize,
+            )))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("other")))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        match out {
+            RotationOutcome::Aborted(a) => assert_eq!(a.rotation_id, "mine"),
+            other => panic!("expected Aborted for this rotation, got {other:?}"),
+        }
     }
 }
 
