@@ -427,4 +427,110 @@ mod tests {
         assert!(!m.apply_inbound(u64::MAX, &[1]));
         assert!(m.view().iter().all(|b| *b == 0));
     }
+
+    /// Mutation misses: bounds, emptiness, the view's bytes and the offer/regular-file guards.
+    fn mapped(bytes: &[u8]) -> (tempfile::TempDir, LocalMap) {
+        let d = dir();
+        let f = d.path().join("svc.bin");
+        let n = d.path().join("n");
+        std::fs::write(&f, bytes).unwrap();
+        std::fs::write(&n, "abc\n").unwrap();
+        let m = local(LocalMap::open(&f, &n));
+        (d, m)
+    }
+
+    #[test]
+    fn the_view_shows_the_files_bytes_and_a_mapping_is_not_empty() {
+        let (_d, m) = mapped(&[1, 2, 3, 4]);
+        assert_eq!(m.view(), &[1, 2, 3, 4]);
+        assert_eq!(m.len(), 4);
+        assert!(!m.is_empty());
+        assert_eq!(m.nonce().expose().as_str(), "abc", "the nonce is trimmed");
+    }
+
+    #[test]
+    fn writes_may_end_exactly_at_the_end_and_not_past_it() {
+        let (_d, mut m) = mapped(&[0; 4]);
+        assert!(m.write_view(2, &[1, 2]));
+        assert!(!m.write_view(3, &[8, 9]));
+        assert!(!m.write_view(u64::MAX, &[1]));
+        assert!(m.apply_inbound(2, &[3, 4]));
+        assert!(!m.apply_inbound(3, &[8, 9]));
+        assert!(!m.apply_inbound(u64::MAX, &[1]));
+        assert_eq!(
+            m.view(),
+            &[0, 0, 3, 4],
+            "the alias write is visible in the view"
+        );
+    }
+
+    #[test]
+    fn an_empty_service_file_falls_back_and_a_one_byte_file_maps() {
+        let d = dir();
+        let n = d.path().join("n");
+        std::fs::write(&n, "abc").unwrap();
+        let empty = d.path().join("empty.bin");
+        std::fs::write(&empty, []).unwrap();
+        assert_eq!(
+            fallback(LocalMap::open(&empty, &n)),
+            FallbackReason::EmptyFile
+        );
+        let one = d.path().join("one.bin");
+        std::fs::write(&one, [7]).unwrap();
+        assert_eq!(local(LocalMap::open(&one, &n)).view(), &[7]);
+    }
+
+    #[test]
+    fn a_directory_is_not_a_regular_file_and_an_offer_needs_both_paths() {
+        let d = dir();
+        let n = d.path().join("n");
+        std::fs::write(&n, "abc").unwrap();
+        let r = fallback(LocalMap::open(d.path(), &n));
+        assert!(matches!(r, FallbackReason::NotRegularFile(_)), "{r:?}");
+
+        let f = d.path().join("svc.bin");
+        std::fs::write(&f, [1u8; 8]).unwrap();
+        assert_eq!(local(LocalMap::from_offer(Some(&f), Some(&n))).len(), 8);
+        assert_eq!(
+            fallback(LocalMap::from_offer(Some(&f), None)),
+            FallbackReason::IncompleteOffer
+        );
+        assert_eq!(
+            fallback(LocalMap::from_offer(None, Some(&n))),
+            FallbackReason::IncompleteOffer
+        );
+    }
+
+    #[test]
+    fn a_fill_target_must_be_exactly_the_prepared_size() {
+        let d = dir();
+        let f = d.path().join("new.bin");
+        std::fs::write(&f, [0u8; 4096]).unwrap();
+        assert_eq!(open_fill_target(&f, 4096).unwrap().len(), 4096);
+        assert!(matches!(
+            open_fill_target(&f, 8192),
+            Err(FallbackReason::OpenFailed(_))
+        ));
+        let empty = d.path().join("empty.bin");
+        std::fs::write(&empty, []).unwrap();
+        assert!(
+            open_fill_target(&empty, 0).is_err(),
+            "an empty file cannot be a fill target"
+        );
+    }
+
+    #[test]
+    fn debug_shows_the_path_and_length_and_hides_the_nonce() {
+        let (_d, m) = mapped(&[0; 4]);
+        let text = format!("{m:?}");
+        assert!(
+            text.contains("LocalMap") && text.contains("svc.bin"),
+            "{text}"
+        );
+        assert!(text.contains("len: 4"), "{text}");
+        assert!(
+            !text.contains("abc"),
+            "the nonce must stay redacted: {text}"
+        );
+    }
 }
