@@ -4915,7 +4915,13 @@ mod grant_tests {
         };
         server_tx.send(reply("someone-else")).unwrap();
         server_tx.send(reply(&id)).unwrap();
-        h.await.unwrap().unwrap();
+        // The answer ends the wait at once; a heartbeat that never recognised it would sit out
+        // the whole `CALL_WAIT` and still return Ok.
+        tokio::time::timeout(Duration::from_secs(3), h)
+            .await
+            .expect("the heartbeat must end on its own reply")
+            .unwrap()
+            .unwrap();
         // Both were read: the first skipped, the second taken. Nothing is left queued.
         let guard = client.connection.read().await;
         let left =
