@@ -444,7 +444,7 @@ mod tests {
                 success: true,
                 tenant_id: "acme".into(),
                 message: String::new(),
-                request_id: request_id,
+                request_id,
             })
             .unwrap();
         };
