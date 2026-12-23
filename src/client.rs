@@ -4192,19 +4192,29 @@ mod rotation_tests {
         let long_enough = Duration::from_millis(5_300)..Duration::from_millis(9_000);
 
         // drain_for_rotation: the requester path would stop at Prepared; here nothing ends it.
-        let Rig { client, .. } = rig().await;
+        // Keep the whole rig: dropping its receiving end would fail the sends.
+        let rig_a = rig().await;
         let t = std::time::Instant::now();
-        let res = client.drain_for_rotation(&p).await;
+        let res = rig_a.client.drain_for_rotation(&p).await;
         assert!(matches!(res, Err(CommyError::Timeout)), "{res:?}");
-        assert!(long_enough.contains(&t.elapsed()), "drain: {:?}", t.elapsed());
+        assert!(
+            long_enough.contains(&t.elapsed()),
+            "drain: {:?}",
+            t.elapsed()
+        );
 
         // finish_fill and abort_fill: get a fill from a Prepared notice, then let the end never come.
         for abort in [false, true] {
             let Rig {
-                client, to_client, ..
+                client,
+                to_client,
+                mut from_client,
+                ..
             } = rig().await;
             to_client
-                .send(ServerMessage::RotationPrepared(prepared("rotT", None, 4096)))
+                .send(ServerMessage::RotationPrepared(prepared(
+                    "rotT", None, 4096,
+                )))
                 .unwrap();
             let RotationOutcome::Prepared(r) = client.drain_for_rotation(&p).await.unwrap() else {
                 panic!("requester must get Prepared");
@@ -4214,9 +4224,29 @@ mod rotation_tests {
             let res = if abort {
                 client.abort_fill(fill).await
             } else {
-                client.finish_fill(fill).await
+                // finish_fill first waits for the flush ack of the filled file: answer it, and
+                // leave the end of the rotation unanswered.
+                let drive = async {
+                    loop {
+                        if let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await {
+                            to_client
+                                .send(ServerMessage::FlushAck(FlushAck {
+                                    request_id: e.request_id,
+                                    file_id: e.file_id,
+                                    seq: 1,
+                                }))
+                                .unwrap();
+                            break;
+                        }
+                    }
+                };
+                let (res, ()) = tokio::join!(client.finish_fill(fill), drive);
+                res
             };
-            assert!(matches!(res, Err(CommyError::Timeout)), "abort={abort}: {res:?}");
+            assert!(
+                matches!(res, Err(CommyError::Timeout)),
+                "abort={abort}: {res:?}"
+            );
             assert!(
                 long_enough.contains(&t.elapsed()),
                 "abort={abort}: {:?}",
