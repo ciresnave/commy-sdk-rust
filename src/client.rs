@@ -323,7 +323,11 @@ impl Client {
                     if r.request_id == request_id =>
                 {
                     if !r.success {
-                        return Err(CommyError::AuthenticationFailed(r.message));
+                        return Err(CommyError::AuthenticationFailed(auth_refusal(
+                            &r.message,
+                            tenant_id,
+                            &credentials,
+                        )));
                     }
                     let auth_context =
                         AuthContext::new(tenant_id.to_string(), r.permissions.unwrap_or_default());
@@ -1791,6 +1795,24 @@ impl Client {
 }
 
 /// How long a call waits for its reply.
+/// The text of a refused authentication. `AuthenticationFailed`'s own Display already starts with
+/// "Authentication failed: ", so a server reason that only repeats those words (or is empty) is
+/// replaced by what this client knows: the tenant and the kind of credential it presented.
+fn auth_refusal(message: &str, tenant_id: &str, credentials: &AuthCredentials) -> String {
+    let text = message.trim().trim_end_matches(['.', '!']).trim();
+    if !text.is_empty() && !text.eq_ignore_ascii_case("authentication failed") {
+        return message.to_string();
+    }
+    let kind = match credentials {
+        AuthCredentials::ApiKey { .. } => "API key",
+        AuthCredentials::Jwt { .. } => "JWT",
+        AuthCredentials::Basic { .. } => "username and password",
+        AuthCredentials::Custom { .. } => "custom",
+        AuthCredentials::Mtls => "client certificate",
+    };
+    format!("the server refused the {kind} credentials for tenant {tenant_id} and gave no reason")
+}
+
 const CALL_WAIT: Duration = Duration::from_secs(10);
 
 /// Is a reply that echoes `echoed` the answer to call `id`? An echo decides; with none (a server
@@ -2101,6 +2123,72 @@ mod tests {
     // ─────────────────────────────────────────────────────────────────────────
     // Authentication edge-case tests
     // ─────────────────────────────────────────────────────────────────────────
+
+    /// End to end: the server's refusal "Authentication failed" reaches the caller as text that
+    /// names the tenant and credential kind, not as a doubled prefix.
+    #[tokio::test]
+    async fn authenticate_shows_what_was_refused_when_the_server_gives_no_reason() {
+        let client = Client::new("wss://test");
+        let (conn, server_tx, mut client_rx) = crate::connection::Connection::new_for_test();
+        tokio::spawn(async move {
+            let Some(crate::message::ClientMessage::Authenticate(a)) = client_rx.recv().await
+            else {
+                panic!("expected Authenticate");
+            };
+            server_tx
+                .send(crate::message::ServerMessage::AuthenticationResult(
+                    commy_wire::AuthenticationResult {
+                        request_id: a.request_id,
+                        success: false,
+                        message: "Authentication failed".to_string(),
+                        server_version: "0.1.0".to_string(),
+                        client_id: None,
+                        permissions: None,
+                        expires_in_seconds: None,
+                    },
+                ))
+                .expect("reply");
+        });
+        client.inject_connection_for_test(conn).await;
+        let creds = crate::message::AuthCredentials::ApiKey {
+            key: "bad_key".into(),
+        };
+        let err = client.authenticate("tenant_a", creds).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Authentication failed: the server refused the API key credentials for tenant tenant_a and gave no reason"
+        );
+    }
+
+    /// A refusal that only repeats "Authentication failed" says nothing; the shown text names the
+    /// tenant and the credential kind instead. A real reason from the server is passed on as is.
+    #[test]
+    fn a_refusal_that_repeats_the_prefix_is_replaced_by_what_the_client_knows() {
+        let key = AuthCredentials::ApiKey {
+            key: "k".to_string().into(),
+        };
+        for repeated in ["Authentication failed", "authentication failed.", " ", ""] {
+            let shown =
+                CommyError::AuthenticationFailed(auth_refusal(repeated, "acme", &key)).to_string();
+            assert_eq!(
+                shown,
+                "Authentication failed: the server refused the API key credentials for tenant acme and gave no reason",
+                "for {repeated:?}"
+            );
+        }
+        let shown = CommyError::AuthenticationFailed(auth_refusal(
+            "token expired",
+            "acme",
+            &AuthCredentials::Mtls,
+        ))
+        .to_string();
+        assert_eq!(shown, "Authentication failed: token expired");
+        let mtls = auth_refusal("", "t1", &AuthCredentials::Mtls);
+        assert!(
+            mtls.contains("client certificate credentials for tenant t1"),
+            "{mtls}"
+        );
+    }
 
     /// #2 (SDK): authenticate where server responds with success=false must
     /// return Err(AuthenticationFailed), not Err(Timeout).

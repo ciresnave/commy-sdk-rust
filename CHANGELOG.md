@@ -6,6 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [0.23.9] - 2026-12-24 (allocated by pm-assist; tests and docs, not breaking)
 
+- Fixed: a refused `authenticate` whose server reason only repeated "Authentication failed" showed the words twice ("Authentication failed: Authentication failed"); it now says which tenant and which kind of credential the server refused. A reason the server does give is passed on unchanged. A heartbeat test now fails if the client does not end its wait on its own reply.
 - Tests and docs only: fake-peer tests for the `local_map` bounds and offers, the rotation wait deadlines, the reconnect and abandoned-id bounds and more `Session` arguments; every scripted-peer receive in the client tests now fails after 3 s instead of stalling a mutated run. `docs/MUTATION.md` records the reruns.
 - README: the Share bytes block says which branch a new service takes and that `set_local_mapping(true)` switches it; the self-signed-certificate note says where the PEM goes and what it is; sizes and return types stated. Checked with two README trials against the registry commy 0.35.5 server (remote mirror and local mapping) and two fresh readers.
 - Internal: the system-root handling of the TLS client config is a private function that takes the platform's load result, so its partial-load and no-roots cases are tested; behaviour and the warning text are unchanged. Tests for `local_map` bounds, view, offer and fill-target guards and the text-frame decode.
