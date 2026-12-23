@@ -4,7 +4,7 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
-## [Unreleased]
+## [0.23.8] - 2026-12-23 (allocated by pm-assist; tests and docs only, not breaking)
 
 - Tests and docs only: fake-peer tests that `Session` passes each call through (tenant and grant calls, shared-service calls, rotation request), that the local-file confirm wait ignores other requests, and `shared_file` bounds and range-rebaseline cases; the mutation record names the seven timeouts of a scoped run.
 
