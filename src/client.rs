@@ -4183,6 +4183,48 @@ mod rotation_tests {
         }
     }
 
+    /// Mutation misses in the rotation deadlines: without an end of the rotation, `drain_for_rotation`
+    /// gives up after `deadline_ms + fill_ms + 5 s`, and `finish_fill` / `abort_fill` after
+    /// `fill_ms + 5 s` (5.8 s and 5.4 s here; a `+` turned into `-` lands at 5.0 s or 4.6 s).
+    #[tokio::test]
+    async fn the_rotation_waits_give_up_after_their_full_bound() {
+        let p = pending("rotT");
+        let long_enough = Duration::from_millis(5_300)..Duration::from_millis(9_000);
+
+        // drain_for_rotation: the requester path would stop at Prepared; here nothing ends it.
+        let Rig { client, .. } = rig().await;
+        let t = std::time::Instant::now();
+        let res = client.drain_for_rotation(&p).await;
+        assert!(matches!(res, Err(CommyError::Timeout)), "{res:?}");
+        assert!(long_enough.contains(&t.elapsed()), "drain: {:?}", t.elapsed());
+
+        // finish_fill and abort_fill: get a fill from a Prepared notice, then let the end never come.
+        for abort in [false, true] {
+            let Rig {
+                client, to_client, ..
+            } = rig().await;
+            to_client
+                .send(ServerMessage::RotationPrepared(prepared("rotT", None, 4096)))
+                .unwrap();
+            let RotationOutcome::Prepared(r) = client.drain_for_rotation(&p).await.unwrap() else {
+                panic!("requester must get Prepared");
+            };
+            let fill = client.begin_fill(&p, &r).unwrap();
+            let t = std::time::Instant::now();
+            let res = if abort {
+                client.abort_fill(fill).await
+            } else {
+                client.finish_fill(fill).await
+            };
+            assert!(matches!(res, Err(CommyError::Timeout)), "abort={abort}: {res:?}");
+            assert!(
+                long_enough.contains(&t.elapsed()),
+                "abort={abort}: {:?}",
+                t.elapsed()
+            );
+        }
+    }
+
     /// Mutation misses in `apply_event`: prepared and aborted notices are reported as events, and
     /// a range update that changes nothing is not reported as an update.
     #[tokio::test]
