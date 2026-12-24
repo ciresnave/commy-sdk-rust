@@ -4,6 +4,12 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [0.23.9] - 2026-12-24 (allocated by pm-assist; tests and docs, not breaking)
+
+- Tests and docs only: fake-peer tests for the `local_map` bounds and offers, the rotation wait deadlines, the reconnect and abandoned-id bounds and more `Session` arguments; every scripted-peer receive in the client tests now fails after 3 s instead of stalling a mutated run. `docs/MUTATION.md` records the reruns.
+- README: the Share bytes block says which branch a new service takes and that `set_local_mapping(true)` switches it; the self-signed-certificate note says where the PEM goes and what it is; sizes and return types stated. Checked with two README trials against the registry commy 0.35.5 server (remote mirror and local mapping) and two fresh readers.
+- Internal: the system-root handling of the TLS client config is a private function that takes the platform's load result, so its partial-load and no-roots cases are tested; behaviour and the warning text are unchanged. Tests for `local_map` bounds, view, offer and fill-target guards and the text-frame decode.
+
 ## [0.23.8] - 2026-12-23 (allocated by pm-assist; tests and docs only, not breaking)
 
 - Tests and docs only: fake-peer tests that `Session` passes each call through (tenant and grant calls, shared-service calls, rotation request), that the local-file confirm wait ignores other requests, and `shared_file` bounds and range-rebaseline cases; the mutation record names the seven timeouts of a scoped run.

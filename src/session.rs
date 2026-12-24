@@ -377,6 +377,15 @@ mod tests {
         assert!(copy.client().is_authenticated_to("tenant_x").await);
     }
 
+    /// The next message the session sent, or a failure after 2 s: a call that sends nothing must
+    /// fail its test at once, not hang it until a mutation run's timeout.
+    async fn sent(from: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMessage>) -> ClientMessage {
+        tokio::time::timeout(Duration::from_secs(2), from.recv())
+            .await
+            .expect("the call sent nothing")
+            .expect("the connection closed")
+    }
+
     type Peer = (
         Session,
         tokio::sync::mpsc::UnboundedSender<ServerMessage>,
@@ -407,7 +416,7 @@ mod tests {
                 tenant_id,
                 service_name,
                 request_id,
-            } = from.recv().await.unwrap()
+            } = sent(&mut from).await
             else {
                 panic!("expected DeleteService");
             };
@@ -433,13 +442,13 @@ mod tests {
         let drive = async {
             let ClientMessage::CreateTenant {
                 tenant_id,
+                tenant_name,
                 request_id,
-                ..
-            } = from.recv().await.unwrap()
+            } = sent(&mut from).await
             else {
                 panic!("expected CreateTenant");
             };
-            assert_eq!(tenant_id, "acme");
+            assert_eq!((tenant_id.as_str(), tenant_name.as_str()), ("acme", "Acme"));
             to.send(ServerMessage::TenantResult {
                 success: true,
                 tenant_id: "acme".into(),
@@ -456,7 +465,7 @@ mod tests {
             let ClientMessage::DeleteTenant {
                 tenant_id,
                 request_id,
-            } = from.recv().await.unwrap()
+            } = sent(&mut from).await
             else {
                 panic!("expected DeleteTenant");
             };
@@ -480,10 +489,12 @@ mod tests {
         let (s, to, mut from) = peer().await;
         let fut = s.grant("bob", Some("svc"), &["service:read"]);
         let drive = async {
-            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+            let ClientMessage::Grant(g) = sent(&mut from).await else {
                 panic!("expected Grant");
             };
             assert_eq!(g.client_id, "bob");
+            assert_eq!(g.service_id.as_deref(), Some("svc"));
+            assert_eq!(g.permissions, ["service:read"]);
             to.send(ServerMessage::Error {
                 code: crate::message::ErrorCode::PermissionDenied,
                 message: "no".into(),
@@ -496,9 +507,12 @@ mod tests {
 
         let fut = s.revoke("bob", Some("svc"), &[]);
         let drive = async {
-            let ClientMessage::Revoke(r) = from.recv().await.unwrap() else {
+            let ClientMessage::Revoke(r) = sent(&mut from).await else {
                 panic!("expected Revoke");
             };
+            assert_eq!(r.client_id, "bob");
+            assert_eq!(r.service_id.as_deref(), Some("svc"));
+            assert!(r.permissions.is_empty());
             to.send(ServerMessage::Error {
                 code: crate::message::ErrorCode::PermissionDenied,
                 message: "no".into(),
@@ -514,9 +528,13 @@ mod tests {
 
         let fut = s.list_grants(Some("bob"), None);
         let drive = async {
-            let ClientMessage::ListGrants(l) = from.recv().await.unwrap() else {
+            let ClientMessage::ListGrants(l) = sent(&mut from).await else {
                 panic!("expected ListGrants");
             };
+            assert_eq!(
+                (l.client_id.as_deref(), l.service_id.as_deref()),
+                (Some("bob"), None)
+            );
             to.send(ServerMessage::Grants(commy_wire::Grants {
                 request_id: l.request_id,
                 entries: vec![commy_wire::GrantEntry {
@@ -537,9 +555,14 @@ mod tests {
             let (s, to, mut from) = peer().await;
             let fut = s.set_local_mapping("svc", !confirmed);
             let drive = async {
-                let ClientMessage::SetLocalMapping(m) = from.recv().await.unwrap() else {
+                let ClientMessage::SetLocalMapping(m) = sent(&mut from).await else {
                     panic!("expected SetLocalMapping");
                 };
+                assert_eq!(
+                    (m.service_id.as_str(), m.enabled),
+                    ("svc", !confirmed),
+                    "the request carries what was asked for, not what is confirmed"
+                );
                 to.send(ServerMessage::LocalMappingAck(
                     commy_wire::LocalMappingAck {
                         request_id: m.request_id,
@@ -580,11 +603,11 @@ mod tests {
         let (s, to, mut from) = peer().await;
         let fut = s.open_remote("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = sent(&mut from).await else {
                 panic!("expected GetServiceFilePath");
             };
             to.send(offer(&g.request_id, 4, None)).unwrap();
-            let ClientMessage::Resync(r) = from.recv().await.unwrap() else {
+            let ClientMessage::Resync(r) = sent(&mut from).await else {
                 panic!("expected Resync");
             };
             to.send(range(0, &[1, 2, 3, 4])).unwrap();
@@ -606,11 +629,11 @@ mod tests {
 
         let fut = s.flush_shared("svc");
         let drive = async {
-            let ClientMessage::Range(f) = from.recv().await.unwrap() else {
+            let ClientMessage::Range(f) = sent(&mut from).await else {
                 panic!("expected a Range frame");
             };
             assert_eq!((f.file_id, f.offset, f.data), (4, 1, vec![9, 9]));
-            let ClientMessage::FlushEnd(e) = from.recv().await.unwrap() else {
+            let ClientMessage::FlushEnd(e) = sent(&mut from).await else {
                 panic!("expected FlushEnd");
             };
             to.send(ServerMessage::FlushAck(commy_wire::FlushAck {
@@ -658,12 +681,12 @@ mod tests {
         let (s, to, mut from) = peer().await;
         let fut = s.open_shared("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = sent(&mut from).await else {
                 panic!("expected GetServiceFilePath");
             };
             to.send(offer(&g.request_id, 9, Some((&svc, &non))))
                 .unwrap();
-            let ClientMessage::ConfirmLocal(c) = from.recv().await.unwrap() else {
+            let ClientMessage::ConfirmLocal(c) = sent(&mut from).await else {
                 panic!("expected ConfirmLocal");
             };
             to.send(ServerMessage::ConfirmLocalAck(
@@ -685,9 +708,12 @@ mod tests {
         let (s, to, mut from) = peer().await;
         let fut = s.request_rotation("svc", commy_wire::RotateReason::Resize, Some(16384), None);
         let drive = async {
-            let ClientMessage::RotateRequest(r) = from.recv().await.unwrap() else {
+            let ClientMessage::RotateRequest(r) = sent(&mut from).await else {
                 panic!("expected RotateRequest");
             };
+            assert_eq!(r.service_id, "svc");
+            assert_eq!(r.reason, commy_wire::RotateReason::Resize);
+            assert_eq!((r.new_size, r.revoke_client_id), (Some(16384), None));
             to.send(ServerMessage::RotationAccepted(
                 commy_wire::RotationAccepted {
                     request_id: r.request_id,
@@ -700,11 +726,33 @@ mod tests {
         assert_eq!(res.unwrap(), "rot-3");
     }
 
+    #[tokio::test]
+    async fn complete_rotation_for_a_service_that_is_not_mapped_is_refused() {
+        let (s, _to, _from) = peer().await;
+        let res = s
+            .complete_rotation(&commy_wire::RotationCommit {
+                rotation_id: "rot".into(),
+                service_id: "nowhere".into(),
+                reason: commy_wire::RotateReason::Resize,
+                old_file_id: 5,
+                new_file_id: 6,
+                size: 4096,
+            })
+            .await;
+        assert!(
+            matches!(res, Err(crate::error::CommyError::NotFound(_))),
+            "{res:?}"
+        );
+    }
+
     #[test]
-    fn debug_names_the_tenant_and_hides_the_connection() {
+    fn debug_names_the_tenant_and_client_id_and_not_the_url() {
         let client = Client::new("wss://test");
+        let client_id = client.id().to_string();
         let s = Session::new(client, AuthContext::new("t_dbg".to_string(), vec![]));
         let text = format!("{s:?}");
         assert!(text.contains("t_dbg"), "{text}");
+        assert!(text.contains(&client_id), "{text}");
+        assert!(!text.contains("wss://test"), "the URL is not shown: {text}");
     }
 }

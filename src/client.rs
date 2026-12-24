@@ -2569,6 +2569,19 @@ mod tests {
     // ── outgoing message field verification ───────────────────────────────────
 }
 
+/// The next message a test client sent, or a failure after 3 s. The scripted peers of the tests
+/// run beside the call under test (`tokio::join!`); a call that fails early must fail its test at
+/// once, not leave the peer waiting for a message that never comes (a stalled test binary).
+#[cfg(test)]
+async fn recv_or_fail(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMessage>,
+) -> ClientMessage {
+    tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("the call under test sent nothing within 3 s")
+        .expect("the connection closed")
+}
+
 #[cfg(test)]
 mod negotiate_tests {
     use super::*;
@@ -2614,7 +2627,7 @@ mod negotiate_tests {
     }
 
     async fn first_request_id(rx: &mut UnboundedReceiver<ClientMessage>) -> String {
-        match rx.recv().await.unwrap() {
+        match recv_or_fail(rx).await {
             ClientMessage::GetServiceFilePath(g) => {
                 assert_eq!(g.service_id, "svc");
                 g.request_id
@@ -2738,7 +2751,10 @@ mod negotiate_tests {
             let rid = first_request_id(&mut from_client).await;
             to_client.send(offer(&rid, Some(&svc), Some(&non))).unwrap();
             assert!(
-                matches!(from_client.recv().await.unwrap(), ClientMessage::Resync(_)),
+                matches!(
+                    recv_or_fail(&mut from_client).await,
+                    ClientMessage::Resync(_)
+                ),
                 "open_remote must not send ConfirmLocal"
             );
         };
@@ -2759,7 +2775,7 @@ mod negotiate_tests {
         let drive = async {
             let rid = first_request_id(&mut from_client).await;
             to_client.send(offer(&rid, Some(&svc), Some(&non))).unwrap();
-            match from_client.recv().await.unwrap() {
+            match recv_or_fail(&mut from_client).await {
                 ClientMessage::ConfirmLocal(c) => {
                     assert_eq!(c.file_id, 9);
                     assert_eq!(c.nonce, "n0nce-value");
@@ -2794,7 +2810,7 @@ mod negotiate_tests {
         let drive = async {
             let rid = first_request_id(&mut from_client).await;
             to_client.send(offer(&rid, Some(&svc), Some(&non))).unwrap();
-            let _confirm = from_client.recv().await.unwrap();
+            let _confirm = recv_or_fail(&mut from_client).await;
             to_client
                 .send(ServerMessage::Error {
                     code: crate::message::ErrorCode::PermissionDenied,
@@ -2816,7 +2832,9 @@ mod negotiate_tests {
         // 0: a foreign ack and a foreign refusal are skipped, then our ack enters local mode.
         // 1: a foreign ack is skipped, then our refusal means WSS.
         // 2: our refusal ends the wait; the ack after it is never read.
-        for case in 0..3 {
+        // 3: a refusal naming no request is this confirm's refusal.
+        // 4: a push that arrives during the wait is kept for the next poll.
+        for case in 0..5 {
             let d = tempfile::tempdir().unwrap();
             let (svc, non) = files(d.path());
             let Rig {
@@ -2828,7 +2846,7 @@ mod negotiate_tests {
             let drive = async {
                 let rid = first_request_id(&mut from_client).await;
                 to_client.send(offer(&rid, Some(&svc), Some(&non))).unwrap();
-                let ClientMessage::ConfirmLocal(c) = from_client.recv().await.unwrap() else {
+                let ClientMessage::ConfirmLocal(c) = recv_or_fail(&mut from_client).await else {
                     panic!("expected ConfirmLocal");
                 };
                 let ack = |id: String| {
@@ -2852,15 +2870,49 @@ mod negotiate_tests {
                         to_client.send(ack("another-request".into())).unwrap();
                         to_client.send(refusal(&c.request_id)).unwrap();
                     }
-                    _ => {
+                    2 => {
                         to_client.send(refusal(&c.request_id)).unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                    3 => {
+                        to_client
+                            .send(ServerMessage::Error {
+                                code: crate::message::ErrorCode::PermissionDenied,
+                                message: "bad nonce".to_string(),
+                                request_id: None,
+                            })
+                            .unwrap();
+                        to_client.send(ack(c.request_id)).unwrap();
+                    }
+                    _ => {
+                        to_client
+                            .send(ServerMessage::RotationPending(
+                                commy_wire::RotationPending {
+                                    rotation_id: "pushed".to_string(),
+                                    service_id: "svc".to_string(),
+                                    file_id: 9,
+                                    deadline_ms: 400,
+                                    fill_ms: 400,
+                                },
+                            ))
+                            .unwrap();
                         to_client.send(ack(c.request_id)).unwrap();
                     }
                 }
             };
             let (res, ()) = tokio::join!(fut, drive);
             let n = res.unwrap();
-            assert_eq!(n.local.is_some(), case == 0, "case {case}");
+            assert_eq!(n.local.is_some(), matches!(case, 0 | 4), "case {case}");
+            if case == 4 {
+                let e = client
+                    .poll_shared_events(Duration::from_millis(200))
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(&e, SharedEvent::RotationPending(p) if p.rotation_id == "pushed"),
+                    "the push seen during the wait must still be delivered: {e:?}"
+                );
+            }
         }
     }
 
@@ -3035,7 +3087,7 @@ mod shared_tests {
         client.shared_write("svc", 100, &[1, 2, 3]).await.unwrap();
         let fut = client.flush_shared("svc");
         let drive = async {
-            let ClientMessage::RangesChanged(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RangesChanged(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RangesChanged");
             };
             assert_eq!(r.file_id, 5);
@@ -3072,7 +3124,7 @@ mod shared_tests {
         client.shared_write("svc", 0, &[1]).await.unwrap();
         let fut = client.flush_shared_with_timeout("svc", Duration::from_millis(150));
         let drive = async {
-            let _ = from_client.recv().await.unwrap();
+            let _ = recv_or_fail(&mut from_client).await;
             to_client.send(ack("someone-else", 9)).unwrap();
         };
         let (res, ()) = tokio::join!(fut, drive);
@@ -3176,11 +3228,11 @@ mod remote_tests {
     ) -> Result<u32> {
         let fut = client.open_remote("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = recv_or_fail(from_client).await else {
                 panic!("expected GetServiceFilePath");
             };
             to_client.send(offer(&g.request_id)).unwrap();
-            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Resync(r) = recv_or_fail(from_client).await else {
                 panic!("expected Resync");
             };
             assert_eq!(r.file_id, 4);
@@ -3221,11 +3273,11 @@ mod remote_tests {
         let (client, to_client, mut from_client) = rig().await;
         let fut = client.open_remote("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = recv_or_fail(&mut from_client).await else {
                 panic!("expected GetServiceFilePath");
             };
             to_client.send(offer(&g.request_id)).unwrap();
-            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Resync(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected Resync");
             };
             // Noise first: another file's frame, another request's refusal and completion.
@@ -3275,11 +3327,11 @@ mod remote_tests {
 
         let fut = client.open_remote("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = recv_or_fail(&mut from_client).await else {
                 panic!("expected GetServiceFilePath");
             };
             to_client.send(offer(&g.request_id)).unwrap();
-            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Resync(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected Resync");
             };
             to_client
@@ -3301,12 +3353,12 @@ mod remote_tests {
         client.shared_write("svc", 2, &[9, 9]).await.unwrap();
         let fut = client.flush_shared("svc");
         let drive = async {
-            let ClientMessage::Range(f) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Range(f) = recv_or_fail(&mut from_client).await else {
                 panic!("expected a range frame first");
             };
             assert_eq!((f.file_id, f.seq, f.offset), (4, 6, 2));
             assert_eq!(f.data, vec![9, 9]);
-            let ClientMessage::FlushEnd(e) = from_client.recv().await.unwrap() else {
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
                 panic!("expected FlushEnd after the frames");
             };
             to_client
@@ -3342,11 +3394,11 @@ mod remote_tests {
         let (client, to_client, mut from_client) = rig().await;
         let fut = client.open_remote("svc");
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = recv_or_fail(&mut from_client).await else {
                 panic!("expected GetServiceFilePath");
             };
             to_client.send(offer(&g.request_id)).unwrap();
-            let ClientMessage::Resync(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Resync(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected Resync");
             };
             to_client.send(frame(6, &[1, 2, 3, 4])).unwrap();
@@ -3369,7 +3421,7 @@ mod remote_tests {
         let (client, to_client, mut from_client) = rig().await;
         let fut = client.open_remote_with_timeout("svc", Duration::from_millis(150));
         let drive = async {
-            let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+            let ClientMessage::GetServiceFilePath(g) = recv_or_fail(&mut from_client).await else {
                 panic!("expected GetServiceFilePath");
             };
             to_client.send(offer(&g.request_id)).unwrap();
@@ -3455,7 +3507,7 @@ mod rotation_tests {
         let non = dir.join("new.nonce");
         std::fs::write(&svc, vec![0u8; size]).unwrap();
         std::fs::write(&non, "fresh-nonce").unwrap();
-        let ClientMessage::GetServiceFilePath(g) = from_client.recv().await.unwrap() else {
+        let ClientMessage::GetServiceFilePath(g) = recv_or_fail(from_client).await else {
             panic!("expected GetServiceFilePath");
         };
         to_client
@@ -3469,7 +3521,7 @@ mod rotation_tests {
                 },
             ))
             .unwrap();
-        let ClientMessage::ConfirmLocal(c) = from_client.recv().await.unwrap() else {
+        let ClientMessage::ConfirmLocal(c) = recv_or_fail(from_client).await else {
             panic!("expected ConfirmLocal");
         };
         assert_eq!(c.file_id, 6);
@@ -3497,7 +3549,7 @@ mod rotation_tests {
         let fut = client.drain_for_rotation(&p);
         let drive = async {
             // 1. flush into the OLD file
-            let ClientMessage::RangesChanged(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RangesChanged(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected the flush first");
             };
             assert_eq!(r.file_id, 5);
@@ -3509,7 +3561,7 @@ mod rotation_tests {
                 }))
                 .unwrap();
             // 2. drained, with the last flushed seq
-            let ClientMessage::RotationDrained(d) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotationDrained(d) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotationDrained");
             };
             assert_eq!((d.rotation_id.as_str(), d.file_id, d.seq), ("rot1", 5, 9));
@@ -3543,7 +3595,7 @@ mod rotation_tests {
         from_client: &mut UnboundedReceiver<ClientMessage>,
     ) {
         // Nothing unflushed: straight to RotationDrained.
-        let ClientMessage::RotationDrained(d) = from_client.recv().await.unwrap() else {
+        let ClientMessage::RotationDrained(d) = recv_or_fail(from_client).await else {
             panic!("expected RotationDrained");
         };
         assert_eq!(d.file_id, 5);
@@ -3662,7 +3714,7 @@ mod rotation_tests {
                     16384,
                 )))
                 .unwrap();
-            let ClientMessage::RotationFilled(f) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotationFilled(f) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotationFilled");
             };
             assert_eq!(f.rotation_id, "rotC");
@@ -3705,7 +3757,7 @@ mod rotation_tests {
                 )))
                 .unwrap();
             // Only the non-zero run travels, for the NEW file id, seq 0, absolute offsets.
-            let ClientMessage::Range(frame) = from_client.recv().await.unwrap() else {
+            let ClientMessage::Range(frame) = recv_or_fail(&mut from_client).await else {
                 panic!("expected a range frame");
             };
             assert_eq!(
@@ -3717,7 +3769,7 @@ mod rotation_tests {
                 ),
                 (6, 0, 8, &b"remote"[..])
             );
-            let ClientMessage::FlushEnd(e) = from_client.recv().await.unwrap() else {
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
                 panic!("expected FlushEnd");
             };
             assert_eq!(e.file_id, 6);
@@ -3728,7 +3780,7 @@ mod rotation_tests {
                     seq: 0,
                 }))
                 .unwrap();
-            let ClientMessage::RotationFilled(_) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotationFilled(_) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotationFilled");
             };
             to_client
@@ -3763,7 +3815,7 @@ mod rotation_tests {
                     "rotE", None, 4096,
                 )))
                 .unwrap();
-            let ClientMessage::RotationAbort(a) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotationAbort(a) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotationAbort");
             };
             assert_eq!(a.rotation_id, "rotE");
@@ -3823,7 +3875,7 @@ mod rotation_tests {
             tokio::time::timeout(Duration::from_millis(300), client.drain_for_rotation(&p)).await;
         assert!(res.is_err(), "still waiting for the commit");
         assert!(matches!(
-            from_client.recv().await.unwrap(),
+            recv_or_fail(&mut from_client).await,
             ClientMessage::RotationDrained(_)
         ));
     }
@@ -3842,7 +3894,7 @@ mod rotation_tests {
         let drive = async {
             serve_new_local_file(&to_client, &mut from_client, dir.path(), 16384).await;
             // The carried write is flushed to the NEW file id.
-            let ClientMessage::RangesChanged(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RangesChanged(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected the carried write to be flushed");
             };
             assert_eq!(r.file_id, 6);
@@ -3963,7 +4015,7 @@ mod rotation_tests {
         assert!(from_client.try_recv().is_err());
         let fut = client.request_rotation("svc", RotateReason::Resize, Some(16384), None);
         let drive = async {
-            let ClientMessage::RotateRequest(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotateRequest(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotateRequest");
             };
             assert_eq!(r.new_size, Some(16384));
@@ -3990,7 +4042,7 @@ mod rotation_tests {
         } = rig().await;
         let fut = client.request_rotation("svc", RotateReason::Resize, Some(16384), None);
         let drive = async {
-            let ClientMessage::RotateRequest(r) = from_client.recv().await.unwrap() else {
+            let ClientMessage::RotateRequest(r) = recv_or_fail(&mut from_client).await else {
                 panic!("expected RotateRequest");
             };
             to_client
@@ -4050,6 +4102,192 @@ mod rotation_tests {
             other => panic!("expected Aborted for this rotation, got {other:?}"),
         }
     }
+
+    fn loss_for(service: &str) -> ServerMessage {
+        ServerMessage::Loss(Loss {
+            service_id: service.to_string(),
+            file_id: 5,
+            kind: LossKind::Revoked,
+            ranges: vec![],
+        })
+    }
+
+    /// Mutation misses at the loss guard of `await_rotation_end`: another service's loss is not
+    /// ours; this service's loss ends the wait with the mapping dropped.
+    #[tokio::test]
+    async fn await_rotation_end_drops_only_its_own_service_on_a_loss() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client.send(loss_for("another-service")).unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        assert!(matches!(out, RotationOutcome::Aborted(_)), "{out:?}");
+        assert!(client.shared.read().await.contains_key("svc"));
+
+        to_client.send(loss_for("svc")).unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let res = client.await_rotation_end("svc", "mine", bound, false).await;
+        assert!(matches!(res, Err(CommyError::InvalidState(_))), "{res:?}");
+        assert!(!client.shared.read().await.contains_key("svc"));
+    }
+
+    /// Mutation misses at the prepared guard of `await_rotation_end`: only a requester that asked
+    /// to stop on `RotationPrepared` stops, and only for its own rotation.
+    #[tokio::test]
+    async fn await_rotation_end_stops_on_prepared_only_when_asked_and_for_its_rotation() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        // Not asked: a prepared notice is passed over and the abort ends the wait.
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared(
+                "mine", None, 4096,
+            )))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("mine")))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, false)
+            .await
+            .unwrap();
+        assert!(matches!(out, RotationOutcome::Aborted(_)), "{out:?}");
+
+        // Asked: another rotation's prepared notice is skipped, ours stops the wait.
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared("other", None, 1)))
+            .unwrap();
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared(
+                "mine", None, 4096,
+            )))
+            .unwrap();
+        let bound = tokio::time::Instant::now() + Duration::from_secs(2);
+        let out = client
+            .await_rotation_end("svc", "mine", bound, true)
+            .await
+            .unwrap();
+        match out {
+            RotationOutcome::Prepared(r) => {
+                assert_eq!((r.rotation_id.as_str(), r.size), ("mine", 4096))
+            }
+            other => panic!("expected Prepared for this rotation, got {other:?}"),
+        }
+    }
+
+    /// Mutation misses in the rotation deadlines: without an end of the rotation, `drain_for_rotation`
+    /// gives up after `deadline_ms + fill_ms + 5 s`, and `finish_fill` / `abort_fill` after
+    /// `fill_ms + 5 s` (5.8 s and 5.4 s here; a `+` turned into `-` lands at 5.0 s or 4.6 s).
+    #[tokio::test]
+    async fn the_rotation_waits_give_up_after_their_full_bound() {
+        let p = pending("rotT");
+        let long_enough = Duration::from_millis(5_300)..Duration::from_millis(9_000);
+
+        // drain_for_rotation: the requester path would stop at Prepared; here nothing ends it.
+        // Keep the whole rig: dropping its receiving end would fail the sends.
+        let rig_a = rig().await;
+        let t = std::time::Instant::now();
+        let res = rig_a.client.drain_for_rotation(&p).await;
+        assert!(matches!(res, Err(CommyError::Timeout)), "{res:?}");
+        assert!(
+            long_enough.contains(&t.elapsed()),
+            "drain: {:?}",
+            t.elapsed()
+        );
+
+        // finish_fill and abort_fill: get a fill from a Prepared notice, then let the end never come.
+        for abort in [false, true] {
+            let Rig {
+                client,
+                to_client,
+                mut from_client,
+                ..
+            } = rig().await;
+            to_client
+                .send(ServerMessage::RotationPrepared(prepared(
+                    "rotT", None, 4096,
+                )))
+                .unwrap();
+            let RotationOutcome::Prepared(r) = client.drain_for_rotation(&p).await.unwrap() else {
+                panic!("requester must get Prepared");
+            };
+            let fill = client.begin_fill(&p, &r).unwrap();
+            let t = std::time::Instant::now();
+            let res = if abort {
+                client.abort_fill(fill).await
+            } else {
+                // finish_fill first waits for the flush ack of the filled file: answer it, and
+                // leave the end of the rotation unanswered.
+                let drive = async {
+                    loop {
+                        if let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await {
+                            to_client
+                                .send(ServerMessage::FlushAck(FlushAck {
+                                    request_id: e.request_id,
+                                    file_id: e.file_id,
+                                    seq: 1,
+                                }))
+                                .unwrap();
+                            break;
+                        }
+                    }
+                };
+                let (res, ()) = tokio::join!(client.finish_fill(fill), drive);
+                res
+            };
+            assert!(
+                matches!(res, Err(CommyError::Timeout)),
+                "abort={abort}: {res:?}"
+            );
+            assert!(
+                long_enough.contains(&t.elapsed()),
+                "abort={abort}: {:?}",
+                t.elapsed()
+            );
+        }
+    }
+
+    /// Mutation misses in `apply_event`: prepared and aborted notices are reported as events, and
+    /// a range update that changes nothing is not reported as an update.
+    #[tokio::test]
+    async fn prepared_and_aborted_are_events_and_an_update_for_no_mapped_file_is_none() {
+        let Rig {
+            client, to_client, ..
+        } = rig().await;
+        to_client
+            .send(ServerMessage::RotationPrepared(prepared("p", None, 4096)))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::RotationPrepared(p)) if p.rotation_id == "p"
+        ));
+        to_client
+            .send(ServerMessage::RotationAborted(aborted("a")))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::RotationAborted(a)) if a.rotation_id == "a"
+        ));
+        to_client
+            .send(ServerMessage::RangesUpdated(commy_wire::RangesUpdated {
+                file_id: 77,
+                seq: 1,
+                ranges: vec![ByteRange { offset: 0, len: 1 }],
+            }))
+            .unwrap();
+        assert!(matches!(
+            client.poll_shared_events(Duration::from_millis(200)).await,
+            Ok(SharedEvent::None)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -4074,7 +4312,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.grant("bob", Some("svc"), &["service:read", "service:write"]);
         let drive = async {
-            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+            let ClientMessage::Grant(g) = recv_or_fail(&mut from).await else {
                 panic!("expected Grant");
             };
             assert_eq!(g.client_id, "bob");
@@ -4099,7 +4337,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.revoke("bob", Some("svc"), &[]);
         let drive = async {
-            let ClientMessage::Revoke(r) = from.recv().await.unwrap() else {
+            let ClientMessage::Revoke(r) = recv_or_fail(&mut from).await else {
                 panic!("expected Revoke");
             };
             assert!(r.permissions.is_empty());
@@ -4113,7 +4351,7 @@ mod grant_tests {
 
         let fut = c.list_grants(Some("bob"), None);
         let drive = async {
-            let ClientMessage::ListGrants(l) = from.recv().await.unwrap() else {
+            let ClientMessage::ListGrants(l) = recv_or_fail(&mut from).await else {
                 panic!("expected ListGrants");
             };
             assert_eq!((l.client_id.as_deref(), l.service_id), (Some("bob"), None));
@@ -4138,7 +4376,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.read_audit("acme", Some(4), Some(10));
         let drive = async {
-            let ClientMessage::ReadAudit(r) = from.recv().await.unwrap() else {
+            let ClientMessage::ReadAudit(r) = recv_or_fail(&mut from).await else {
                 panic!("expected ReadAudit");
             };
             assert_eq!((r.after, r.limit), (Some(4), Some(10)));
@@ -4176,7 +4414,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.read_audit("acme", None, None);
         let drive = async {
-            let ClientMessage::ReadAudit(r) = from.recv().await.unwrap() else {
+            let ClientMessage::ReadAudit(r) = recv_or_fail(&mut from).await else {
                 panic!("expected ReadAudit");
             };
             let mut e = commy_wire::AuditEntry {
@@ -4201,7 +4439,7 @@ mod grant_tests {
         // The same request id answered with another reply type is an error, not a panic.
         let fut = c.read_audit("acme", None, None);
         let drive = async {
-            let ClientMessage::ReadAudit(r) = from.recv().await.unwrap() else {
+            let ClientMessage::ReadAudit(r) = recv_or_fail(&mut from).await else {
                 panic!("expected ReadAudit");
             };
             to.send(ServerMessage::Grants(commy_wire::Grants {
@@ -4224,7 +4462,7 @@ mod grant_tests {
         assert!(from.try_recv().is_err(), "nothing was sent");
         let fut = c.read_audit("acme", None, None);
         let drive = async {
-            let ClientMessage::ReadAudit(r) = from.recv().await.unwrap() else {
+            let ClientMessage::ReadAudit(r) = recv_or_fail(&mut from).await else {
                 panic!("expected ReadAudit");
             };
             to.send(ServerMessage::Error {
@@ -4246,7 +4484,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.set_local_mapping("svc", true);
         let drive = async {
-            let ClientMessage::SetLocalMapping(m) = from.recv().await.unwrap() else {
+            let ClientMessage::SetLocalMapping(m) = recv_or_fail(&mut from).await else {
                 panic!("expected SetLocalMapping");
             };
             assert_eq!((m.service_id.as_str(), m.enabled), ("svc", true));
@@ -4291,7 +4529,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.grant("bob", None, &["tenant:read"]);
         let drive = async {
-            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+            let ClientMessage::Grant(g) = recv_or_fail(&mut from).await else {
                 panic!("expected Grant");
             };
             // Someone else's refusal arrives first; it must not become this grant's result.
@@ -4318,7 +4556,8 @@ mod grant_tests {
 
         let fut = c.create_service("t", "svc", 64);
         let drive = async {
-            let ClientMessage::CreateService { request_id, .. } = from.recv().await.unwrap() else {
+            let ClientMessage::CreateService { request_id, .. } = recv_or_fail(&mut from).await
+            else {
                 panic!("expected CreateService");
             };
             to.send(ServerMessage::Error {
@@ -4342,7 +4581,8 @@ mod grant_tests {
 
         let fut = c.create_tenant("t2", "Tenant Two");
         let drive = async {
-            let ClientMessage::CreateTenant { request_id, .. } = from.recv().await.unwrap() else {
+            let ClientMessage::CreateTenant { request_id, .. } = recv_or_fail(&mut from).await
+            else {
                 panic!("expected CreateTenant");
             };
             to.send(ServerMessage::Error {
@@ -4373,7 +4613,7 @@ mod grant_tests {
             crate::message::AuthCredentials::ApiKey { key: "k".into() },
         );
         let drive = async {
-            let ClientMessage::Authenticate(a) = from.recv().await.unwrap() else {
+            let ClientMessage::Authenticate(a) = recv_or_fail(&mut from).await else {
                 panic!("expected Authenticate");
             };
             let result = |request_id: String, success: bool| {
@@ -4406,7 +4646,7 @@ mod grant_tests {
         c.inject_auth_for_test("t").await;
         let fut = c.get_service("t", "svc");
         let drive = async {
-            let ClientMessage::GetService { request_id, .. } = from.recv().await.unwrap() else {
+            let ClientMessage::GetService { request_id, .. } = recv_or_fail(&mut from).await else {
                 panic!("expected GetService");
             };
             to.send(ServerMessage::Error {
@@ -4434,7 +4674,7 @@ mod grant_tests {
         let (c, to, mut from) = client().await;
         let fut = c.grant("bob", None, &["tenant:read"]);
         let drive = async {
-            let ClientMessage::Grant(g) = from.recv().await.unwrap() else {
+            let ClientMessage::Grant(g) = recv_or_fail(&mut from).await else {
                 panic!("expected Grant");
             };
             to.send(ServerMessage::Error {
@@ -4818,5 +5058,128 @@ mod grant_tests {
             .await
             .unwrap();
         assert!(matches!(e, SharedEvent::RotationPending(_)), "lost: {e:?}");
+    }
+
+    /// Mutation misses at the reply guards of `grant_round_trip`: an ack or a list for another
+    /// request is not this call's answer.
+    #[tokio::test]
+    async fn grant_replies_for_other_requests_are_not_taken_for_the_answer() {
+        let (c, to, mut from) = client().await;
+        let fut = c.grant("bob", None, &["tenant:read"]);
+        let drive = async {
+            let ClientMessage::Grant(g) = recv_or_fail(&mut from).await else {
+                panic!("expected Grant");
+            };
+            to.send(ServerMessage::GrantAck(commy_wire::GrantAck {
+                request_id: "another-request".into(),
+            }))
+            .unwrap();
+            to.send(ServerMessage::Error {
+                code: crate::message::ErrorCode::PermissionDenied,
+                message: "no".into(),
+                request_id: Some(g.request_id),
+            })
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert!(res.is_err(), "the refusal is this call's answer: {res:?}");
+
+        let fut = c.list_grants(Some("bob"), None);
+        let drive = async {
+            let ClientMessage::ListGrants(l) = recv_or_fail(&mut from).await else {
+                panic!("expected ListGrants");
+            };
+            let entry = |id: &str| commy_wire::GrantEntry {
+                client_id: id.into(),
+                service_id: None,
+                permissions: vec!["tenant:read".into()],
+            };
+            to.send(ServerMessage::Grants(commy_wire::Grants {
+                request_id: "another-request".into(),
+                entries: vec![entry("stranger")],
+            }))
+            .unwrap();
+            to.send(ServerMessage::Grants(commy_wire::Grants {
+                request_id: l.request_id,
+                entries: vec![entry("bob"), entry("bob2")],
+            }))
+            .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        let entries = res.unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| e.client_id.as_str())
+                .collect::<Vec<_>>(),
+            ["bob", "bob2"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    /// Mutation misses: `idle_seconds` reports the time since the last activity.
+    #[tokio::test]
+    async fn idle_seconds_reports_the_time_since_the_last_activity() {
+        let client = Client::new("wss://localhost:9000");
+        client.state.write().await.last_activity =
+            jiff::Timestamp::now() - jiff::SignedDuration::from_secs(100);
+        let idle = client.idle_seconds().await;
+        assert!((99..=102).contains(&idle), "{idle}");
+    }
+
+    /// Mutation miss at `abandon`: the list of abandoned ids keeps the newest 64 and drops the oldest.
+    #[test]
+    fn the_abandoned_list_keeps_the_newest_64() {
+        let client = Client::new("wss://localhost:9000");
+        for i in 0..100 {
+            client.abandon(&format!("id-{i}"));
+        }
+        assert!(!client.is_abandoned("id-0"));
+        assert!(!client.is_abandoned("id-35"));
+        assert!(client.is_abandoned("id-36"));
+        assert!(client.is_abandoned("id-99"));
+    }
+
+    /// Mutation misses at the retry bound of `send_message`: with no attempts allowed it fails at
+    /// once; with one allowed it waits out the 1 s backoff and then fails after trying again.
+    #[tokio::test]
+    async fn a_lost_connection_is_retried_only_within_the_attempt_bound() {
+        let mut client = Client::new("wss://127.0.0.1:1");
+        client.max_reconnect_attempts = 0;
+        let t = std::time::Instant::now();
+        let res = client
+            .send_message(ClientMessage::Heartbeat {
+                client_id: "c".into(),
+                request_id: None,
+            })
+            .await;
+        assert!(
+            matches!(res, Err(CommyError::ConnectionLost(m)) if m.contains("after 1 reconnection"))
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "no retry allowed: {:?}",
+            t.elapsed()
+        );
+
+        client.reconnect_attempts.store(0, Ordering::SeqCst);
+        client.max_reconnect_attempts = 1;
+        let t = std::time::Instant::now();
+        let res = client
+            .send_message(ClientMessage::Heartbeat {
+                client_id: "c".into(),
+                request_id: None,
+            })
+            .await;
+        assert!(matches!(res, Err(CommyError::ConnectionLost(_))), "{res:?}");
+        assert!(
+            t.elapsed() >= Duration::from_millis(900),
+            "one retry is allowed, after a 1 s backoff: {:?}",
+            t.elapsed()
+        );
     }
 }
