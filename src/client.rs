@@ -2124,6 +2124,36 @@ mod tests {
     // Authentication edge-case tests
     // ─────────────────────────────────────────────────────────────────────────
 
+    /// `connect` really connects: a refused address is an error that leaves the client
+    /// disconnected, and a listening server leaves it connected with a connection to use.
+    #[tokio::test]
+    async fn connect_fails_on_a_refused_address_and_succeeds_on_a_listening_server() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = free.local_addr().unwrap();
+        drop(free);
+        let client = Client::new(format!("ws://{dead}"));
+        assert!(client.connect().await.is_err(), "nothing listens there");
+        assert!(!client.is_connected().await);
+        assert!(matches!(
+            client.connection_state().await,
+            ConnectionState::Disconnected
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(ws);
+        });
+        let client = Client::new(format!("ws://{addr}"));
+        client.connect().await.expect("a listening server accepts");
+        assert!(client.is_connected().await);
+        assert!(client.connection.read().await.is_some());
+        server.abort();
+    }
+
     /// End to end: the server's refusal "Authentication failed" reaches the caller as text that
     /// names the tenant and credential kind, not as a doubled prefix.
     #[tokio::test]
@@ -4887,6 +4917,17 @@ mod grant_tests {
         (client, server_tx, client_rx)
     }
 
+    /// The next message the client sent, or `None` if it sent nothing within 3 s: a mutated call that
+    /// sends nothing must fail the test, not leave it waiting.
+    async fn next_sent(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::message::ClientMessage>,
+    ) -> Option<crate::message::ClientMessage> {
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
     fn sent_id(m: Option<crate::message::ClientMessage>) -> String {
         use crate::message::ClientMessage as C;
         match m.expect("the call sent nothing") {
@@ -4913,7 +4954,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.get_service("tenant_a", "svc").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |sid: &str, echo: &str| crate::message::ServerMessage::Service {
             service_id: sid.to_string(),
             service_name: "svc".to_string(),
@@ -4932,7 +4973,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.create_tenant("new", "New").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |ok: bool, echo: &str| crate::message::ServerMessage::TenantResult {
             success: ok,
             tenant_id: "new".to_string(),
@@ -4950,7 +4991,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx
             .send(crate::message::ServerMessage::Error {
                 code: crate::message::ErrorCode::NotFound,
@@ -4970,10 +5011,10 @@ mod grant_tests {
             .delete_service_waiting("tenant_a", "a", Duration::from_millis(30))
             .await;
         assert!(matches!(first, Err(CommyError::Timeout)));
-        let stale_id = sent_id(client_rx.recv().await);
+        let stale_id = sent_id(next_sent(&mut client_rx).await);
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_service("tenant_a", "b").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(result_reply(&stale_id, false)).unwrap();
         server_tx.send(result_reply(&id, true)).unwrap();
         h.await.unwrap().unwrap();
@@ -4985,7 +5026,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_service("tenant_a", "a").await });
-        let _ = sent_id(client_rx.recv().await);
+        let _ = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(result_reply("a-random-uuid", true)).unwrap();
         h.await.unwrap().unwrap();
     }
@@ -4996,7 +5037,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.heartbeat().await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |echo: &str| crate::message::ServerMessage::Heartbeat {
             timestamp: "t".to_string(),
             request_id: Some(echo.to_string()),
@@ -5063,7 +5104,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.heartbeat().await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(push_pending("r1")).unwrap();
         server_tx
             .send(crate::message::ServerMessage::Heartbeat {
@@ -5088,7 +5129,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(push_pending("r1")).unwrap();
         server_tx.send(push_pending("r2")).unwrap();
         server_tx.send(result_reply(&id, true)).unwrap();
@@ -5113,7 +5154,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx
             .send(crate::message::ServerMessage::Error {
                 code: crate::message::ErrorCode::NotFound,
