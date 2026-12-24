@@ -3521,6 +3521,47 @@ mod remote_tests {
         assert_eq!(res.unwrap(), 9);
     }
 
+    /// README: "your own writes are not applied back to you". After a write and its flush, a poll
+    /// reports nothing (only other members' updates are `true`), the bytes stay as written and a
+    /// second flush has nothing left to send.
+    #[tokio::test]
+    async fn your_own_write_is_not_applied_back_to_you() {
+        let (client, to_client, mut from_client) = rig().await;
+        open(&client, &to_client, &mut from_client).await.unwrap();
+        client.shared_write("svc", 2, b"hi").await.unwrap();
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::Range(_) = recv_or_fail(&mut from_client).await else {
+                panic!("expected the changed range");
+            };
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
+                panic!("expected FlushEnd");
+            };
+            to_client
+                .send(ServerMessage::FlushAck(commy_wire::FlushAck {
+                    request_id: e.request_id,
+                    file_id: e.file_id,
+                    seq: 3,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        res.unwrap();
+        assert!(
+            !client
+                .poll_shared_updates(Duration::from_millis(150))
+                .await
+                .unwrap(),
+            "the writer was told about its own write"
+        );
+        assert_eq!(&client.shared_read("svc", 2, 2).await.unwrap()[..], b"hi");
+        assert_eq!(client.flush_shared("svc").await.unwrap(), 0);
+        assert!(
+            from_client.try_recv().is_err(),
+            "a second flush sent something"
+        );
+    }
+
     #[tokio::test]
     async fn inbound_frame_updates_the_mirror_without_echoing() {
         let (client, to_client, mut from_client) = rig().await;

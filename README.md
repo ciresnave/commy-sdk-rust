@@ -61,8 +61,9 @@ session.shared_write(&service_id, 8, b"hello").await?; // nothing is sent yet
 session.flush_shared(&service_id).await?; // reports the changed ranges to the server
 
 // Other members' writes arrive as range updates; applying them keeps them from echoing back. This applies
-// to both branches: `poll_shared_updates` waits at most the given
-// `Duration` and returns `true` when it applied something (`false`: nothing arrived in time). `shared_read` returns a `Vec<u8>`.
+// to both branches. Your own writes are never sent back to you, so a lone writer's poll times out and returns `false`.
+// `poll_shared_updates` waits at most the given `Duration` and returns `true` when it applied something
+// (`false`: no other member's change was applied before the timeout). `shared_read` returns a `Vec<u8>`.
 if session.poll_shared_updates(Duration::from_secs(1)).await? {
     let bytes = session.shared_read(&service_id, 8, 5).await?;
     println!("{bytes:?}");
