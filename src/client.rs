@@ -3285,6 +3285,32 @@ mod shared_tests {
     }
 
     #[tokio::test]
+    async fn a_locally_mapped_writer_is_not_told_about_its_own_write() {
+        let (client, to_client, mut from_client, _d) = rig().await;
+        client.shared_write("svc", 100, b"hi").await.unwrap();
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::RangesChanged(r) = recv_or_fail(&mut from_client).await else {
+                panic!("expected RangesChanged");
+            };
+            to_client.send(ack(&r.request_id, 4)).unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 4);
+        // The server sends the writer nothing for its own flush: the poll reports nothing applied.
+        assert!(!client
+            .poll_shared_updates(Duration::from_millis(150))
+            .await
+            .unwrap());
+        assert_eq!(&client.shared_read("svc", 100, 2).await.unwrap()[..], b"hi");
+        assert_eq!(client.flush_shared("svc").await.unwrap(), 0);
+        assert!(
+            from_client.try_recv().is_err(),
+            "a second flush sent something"
+        );
+    }
+
+    #[tokio::test]
     async fn unknown_service_is_not_found_and_out_of_bounds_is_invalid_offset() {
         let (client, _t, _f, _d) = rig().await;
         assert!(matches!(
