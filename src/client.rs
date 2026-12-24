@@ -3493,6 +3493,34 @@ mod remote_tests {
         assert!(from_client.try_recv().is_err(), "nothing left to flush");
     }
 
+    /// README: `shared_write` sends nothing; `flush_shared` reports the changed range.
+    #[tokio::test]
+    async fn a_write_sends_nothing_until_it_is_flushed() {
+        let (client, to_client, mut from_client) = rig().await;
+        open(&client, &to_client, &mut from_client).await.unwrap();
+        client.shared_write("svc", 2, b"hi").await.unwrap();
+        assert!(from_client.try_recv().is_err(), "a write sent something");
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::Range(r) = recv_or_fail(&mut from_client).await else {
+                panic!("expected the changed range");
+            };
+            assert_eq!((r.offset, r.data.as_slice()), (2, &b"hi"[..]));
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
+                panic!("expected FlushEnd");
+            };
+            to_client
+                .send(ServerMessage::FlushAck(commy_wire::FlushAck {
+                    request_id: e.request_id,
+                    file_id: e.file_id,
+                    seq: 9,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 9);
+    }
+
     #[tokio::test]
     async fn inbound_frame_updates_the_mirror_without_echoing() {
         let (client, to_client, mut from_client) = rig().await;
