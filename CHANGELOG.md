@@ -6,6 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [Unreleased]
 
+- Dependencies: `Cargo.lock` refreshed to the newest compatible versions (64 packages, among them tokio 1.55, rustls 0.23.49, uuid 1.30). rustls 0.23.49 deprecates `ClientConfig::builder()` and the server-side equivalents, so the TLS configs name their crypto provider (the process default if one is installed, otherwise the `aws-lc-rs` one this crate already enabled); behaviour is unchanged.
 - Fixed: a refused `authenticate` whose server reason only repeated "Authentication failed" showed the words twice ("Authentication failed: Authentication failed"); it now says which tenant and which kind of credential the server refused. A reason the server does give is passed on unchanged. A heartbeat test now fails if the client does not end its wait on its own reply. `connect` and the heartbeat wait are covered by tests that fail when either does nothing.
 
 ## [0.23.9] - 2026-12-24 (allocated by pm-assist; tests and docs, not breaking)
