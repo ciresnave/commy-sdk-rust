@@ -114,6 +114,20 @@ fn roots_from_native(
 
 /// A TLS client config: it trusts only the certificates in `root_pem` (the system roots when
 /// `None`), and presents `identity` when one is given.
+/// The crypto provider every TLS config here uses: the process default when one is installed,
+/// otherwise the `aws-lc-rs` provider this crate enables. (`ClientConfig::builder()` did the same
+/// implicitly; rustls 0.23.49 deprecates it in favour of naming the provider.)
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    pick_provider(rustls::crypto::CryptoProvider::get_default().cloned())
+}
+
+/// The installed default provider if there is one, otherwise a fresh `aws-lc-rs` provider.
+fn pick_provider(
+    installed: Option<Arc<rustls::crypto::CryptoProvider>>,
+) -> Arc<rustls::crypto::CryptoProvider> {
+    installed.unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
 fn client_config(
     root_pem: Option<&[u8]>,
     identity: Option<&ClientIdentity>,
@@ -143,7 +157,10 @@ fn client_config(
             roots = system;
         }
     }
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    let builder = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| CommyError::WebSocketError(format!("TLS protocol versions: {e}")))?
+        .with_root_certificates(roots);
     match identity {
         None => Ok(builder.with_no_client_auth()),
         Some(id) => {
@@ -307,7 +324,9 @@ mod tests {
         let certs = vec![cert.cert.der().clone()];
         let key =
             PrivateKeyDer::from_pem_slice(cert.signing_key.serialize_pem().as_bytes()).unwrap();
-        let config = rustls::ServerConfig::builder()
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .unwrap();
@@ -386,12 +405,17 @@ mod tests {
 
         let mut client_roots = rustls::RootCertStore::empty();
         client_roots.add(ca.der().clone()).unwrap();
-        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots))
-            .build()
-            .unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(client_roots),
+            tls_provider(),
+        )
+        .build()
+        .unwrap();
         let key =
             PrivateKeyDer::from_pem_slice(server.signing_key.serialize_pem().as_bytes()).unwrap();
-        let config = rustls::ServerConfig::builder()
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![server.cert.der().clone()], key)
             .unwrap();
@@ -624,6 +648,33 @@ mod tests {
             "Closed channel should return Ok(None), got {:?}",
             result
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    /// The provider choice that replaced the implicit `ClientConfig::builder()`: an installed default
+    /// is used as is; with none, the `aws-lc-rs` provider.
+    #[test]
+    fn an_installed_provider_is_used_and_otherwise_aws_lc_rs() {
+        let none = pick_provider(None);
+        let aws = rustls::crypto::aws_lc_rs::default_provider();
+        let names = |p: &rustls::crypto::CryptoProvider| {
+            p.cipher_suites
+                .iter()
+                .map(|c| format!("{:?}", c.suite()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&none), names(&aws), "no default: aws-lc-rs");
+
+        let mut custom = rustls::crypto::aws_lc_rs::default_provider();
+        custom.cipher_suites.truncate(1);
+        let custom = Arc::new(custom);
+        let picked = pick_provider(Some(custom.clone()));
+        assert!(Arc::ptr_eq(&picked, &custom), "an installed provider wins");
+        assert_eq!(picked.cipher_suites.len(), 1);
     }
 }
 
