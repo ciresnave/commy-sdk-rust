@@ -78,3 +78,42 @@ fn the_install_line_names_this_crates_major_and_minor() {
         "README install line does not say {series}"
     );
 }
+
+/// The minor numbers N of every `## [0.N.0] ... - Breaking` heading in `changelog`.
+fn breaking_minors(changelog: &str) -> Vec<u32> {
+    changelog
+        .lines()
+        .filter(|l| l.starts_with("## [0.") && l.trim_end().ends_with("- Breaking"))
+        .filter_map(|l| l.strip_prefix("## [0.")?.split('.').next()?.parse().ok())
+        .collect()
+}
+
+/// The breaking minors that have no `0.<N-1> to 0.<N>.0` heading in `guide`.
+fn without_a_guide_section(minors: &[u32], guide: &str) -> Vec<u32> {
+    minors
+        .iter()
+        .copied()
+        .filter(|n| !guide.contains(&format!("## 0.{} to 0.{n}.0", n - 1)))
+        .collect()
+}
+
+#[test]
+fn every_breaking_release_in_the_changelog_has_a_migration_section() {
+    let minors = breaking_minors(&read("CHANGELOG.md"));
+    // Positive control: the scan finds the releases the changelog marks Breaking (0.19 to 0.23 at least).
+    for known in [19, 20, 21, 22, 23] {
+        assert!(
+            minors.contains(&known),
+            "scan missed 0.{known}.0: {minors:?}"
+        );
+    }
+    let guide = read("MIGRATION_GUIDE.md");
+    assert!(
+        without_a_guide_section(&minors, &guide).is_empty(),
+        "MIGRATION_GUIDE.md has no section for {:?}",
+        without_a_guide_section(&minors, &guide)
+    );
+    // Known-bad: with one heading renamed the same check reports that release.
+    let broken = guide.replace("## 0.21 to 0.22.0", "## REMOVED");
+    assert_eq!(without_a_guide_section(&minors, &broken), vec![22]);
+}
