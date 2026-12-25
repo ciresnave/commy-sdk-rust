@@ -683,18 +683,39 @@ async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
     let (a, b, svc) = rotation_rig(&s, "t_revoke_rotates").await;
     a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
 
-    let p = next_pending(&a).await;
-    let committed = match a.drain_for_rotation(&p).await.unwrap() {
-        RotationOutcome::Committed(c) => c,
-        RotationOutcome::Prepared(r) => {
-            let fill = a.begin_fill(&p, &r).unwrap();
-            match a.finish_fill(fill).await.unwrap() {
-                RotationOutcome::Committed(c) => c,
-                other => panic!("the fill must commit: {other:?}"),
+    // What the member who stays is told: a pending rotation to drain, or the commit itself. Record everything.
+    let mut seen = Vec::new();
+    let mut committed = None;
+    for _ in 0..20 {
+        match a.poll_shared_events(WAIT).await.unwrap() {
+            SharedEvent::None => {}
+            SharedEvent::RotationPending(p) => {
+                seen.push("RotationPending".to_string());
+                match a.drain_for_rotation(&p).await.unwrap() {
+                    RotationOutcome::Committed(c) => committed = Some(c),
+                    RotationOutcome::Prepared(r) => {
+                        let fill = a.begin_fill(&p, &r).unwrap();
+                        match a.finish_fill(fill).await.unwrap() {
+                            RotationOutcome::Committed(c) => committed = Some(c),
+                            other => panic!("the fill must commit: {other:?}"),
+                        }
+                    }
+                    other => panic!("unexpected drain outcome: {other:?}"),
+                }
             }
+            SharedEvent::RotationCommit(c) => {
+                seen.push(format!("RotationCommit {c:?}"));
+                committed = Some(c);
+            }
+            other => seen.push(format!("{other:?}")),
         }
-        other => panic!("the member who stays must reach a new file: {other:?}"),
-    };
+        if committed.is_some() {
+            break;
+        }
+    }
+    let committed = committed.unwrap_or_else(|| {
+        panic!("the member who stays never reached a new file; it saw {seen:?}")
+    });
     assert_ne!(committed.new_file_id, committed.old_file_id);
 
     let mut told = false;
