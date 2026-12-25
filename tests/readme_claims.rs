@@ -117,3 +117,43 @@ fn every_breaking_release_in_the_changelog_has_a_migration_section() {
     let broken = guide.replace("## 0.21 to 0.22.0", "## REMOVED");
     assert_eq!(without_a_guide_section(&minors, &broken), vec![22]);
 }
+
+/// The migration-guide minors in `from..=to` that have no heading starting `## 0.<N-1> to 0.<N>`.
+fn missing_sections(guide: &str, from: u32, to: u32) -> Vec<u32> {
+    (from..=to)
+        .filter(|n| {
+            let prefix = format!("## 0.{} to 0.{n}", n - 1);
+            !guide.lines().any(|l| l.starts_with(&prefix))
+        })
+        .collect()
+}
+
+#[test]
+fn the_migration_guide_has_a_section_for_every_minor_from_0_15_to_0_23() {
+    // Not derivable from the changelog: it marks 0.15 to 0.18 only in prose, so the README's "0.14 and later" is checked directly.
+    let guide = read("MIGRATION_GUIDE.md");
+    assert_eq!(missing_sections(&guide, 15, 23), Vec::<u32>::new());
+    // Known-bad: with the 0.16 heading renamed the same check reports 16 and only 16.
+    let broken = guide.replace("## 0.15 to 0.16.0", "## REMOVED");
+    assert_eq!(missing_sections(&broken, 15, 23), vec![16]);
+}
+
+#[test]
+fn the_pre_1_0_status_matches_the_crate_version() {
+    // The README says "pre-1.0, any minor version may break": that is only true while the crate is 0.x.
+    let readme = read("README.md");
+    assert!(readme.contains("**Status: pre-1.0.**"));
+    let cargo = read("Cargo.toml");
+    let version = cargo
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \"").filter(|_| !l.contains("[")))
+        .expect("a version line");
+    assert!(
+        version.starts_with("0."),
+        "README says pre-1.0 but Cargo.toml has version {version}"
+    );
+    // The changelog states the same rule the README relies on.
+    assert!(
+        read("CHANGELOG.md").contains("while it is below 1.0 the minor number is the breaking one")
+    );
+}

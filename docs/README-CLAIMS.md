@@ -1,10 +1,10 @@
 # README claims and what proves them
 
 Taken by hand (no agent) from `README.md` at origin/lane/mutation-misses-5 c2ee3e9 (99 lines). 32 claim sentences:
-20 tested by name, 7 read by hand, 3 partly tested, 2 untested. (The first counts sent to the PM, 29 and then 32 with 16 or 19 tested,
+23 tested by name, 7 read by hand, 1 partly tested, 1 untested. (The first counts sent to the PM, 29 and then 32 with 16 or 19 tested,
 are replaced by this list.)
 
-## Tested by name (20)
+## Tested by name (23)
 1. Local-map clients share the file; elsewhere a private mirror -> e2e `local_mode_shares_one_mapping_between_clients_and_with_remote_ones`
 2. Remote mirror stays in sync through range messages -> e2e `remote_mode_two_clients_exchange_ranges`
 3. `authenticate` returns a `Session` -> e2e `connect_authenticate_and_disconnect`
@@ -27,20 +27,21 @@ are replaced by this list.)
 
 20. `API.md` lists every `Session` method -> `tests/readme_claims.rs` `api_md_lists_every_public_session_method` and `the_api_md_check_goes_red_when_a_row_is_removed` (first run: 8 names reported, 1 real: `read_audit` was missing)
 
+21. "`MIGRATION_GUIDE.md` has one section per breaking release, 0.14 and later" -> `every_breaking_release_in_the_changelog_has_a_migration_section` (0.19 to 0.23, from the changelog's Breaking marks) and `the_migration_guide_has_a_section_for_every_minor_from_0_15_to_0_23` (the earlier releases, which the changelog does not mark; known-bad inside: renaming the 0.16 heading reports 16 only)
+22. "Status: pre-1.0, any minor version may break" -> `the_pre_1_0_status_matches_the_crate_version` (fails when Cargo.toml says 1.0.0: run, `README says pre-1.0 but Cargo.toml has version 1.0.0`)
+23. Line 3, a server that coordinates byte ranges of shared files; WSS; a service is a fixed-size file; local clients map it, remote ones mirror it through range messages -> e2e `remote_mode_two_clients_exchange_ranges`, `local_mode_shares_one_mapping_between_clients_and_with_remote_ones`, `service_lifecycle_and_heartbeat` (18 passed against commy 0.35.5 at b3d3578)
+
 ## Read by hand, no test (7)
 `PLATFORMS.md`, `ARCHITECTURE.md`, `ROADMAP.md` exist; `with_tls_root_pem` takes `impl Into<Vec<u8>>` (a `String` or bytes, not a path);
 the MSRV is `rust-version` in `Cargo.toml`; "CI does this on six platforms" (workflow: one ubuntu e2e job plus five e2e-platform legs);
 LICENSE is MIT, Eric Evans; the install line `0.23` (also pinned by `tests/readme_claims.rs`, which fails when the README says `0.22`); the e2e feature and `COMMY_BIN`
 (`Cargo.toml` `required-features`, `tests/e2e.rs`).
 
-## Partly tested (3)
-- "`MIGRATION_GUIDE.md` has one section per breaking release, 0.14 and later": `every_breaking_release_in_the_changelog_has_a_migration_section` pins it for the releases the changelog marks Breaking (0.19 to 0.23); the 0.14 to 0.18 sections are not derivable from the changelog and are read by hand.
-- "Needs `service:admin`": the SDK passing a refusal on is tested (`set_local_mapping_surfaces_a_refusal`); the server's rule is not.
-- "Removing a member's access moves the members who stay to a new file": e2e `removing_a_member_moves_the_member_who_stays_to_a_new_file` (the member who stays gets a `RotationCommit`, switches with `complete_rotation` and writes on the new file) and `a_client_without_a_grant_is_denied_until_granted_and_again_after_revocation` (the removed member gets `Loss{Revoked}`); the best-effort removal of the old file and that a member who already mapped it keeps what it read are stated, not tested.
+## Partly tested (1)
+- "Needs `service:admin`": the SDK passing a refusal on is tested (`set_local_mapping_surfaces_a_refusal`); the server's rule is the server's to test.
 
-## Untested (2)
-- The pre-1.0 status sentence (policy)
-- Line 3, what the Commy server does (about the server, not this crate)
+## Untested (1)
+- Line 3, what the Commy server does is mapped to the e2e run against commy 0.35.5 below (23), but the sentence describes the server, so only what the SDK sees of it is shown.
 
 Also unpinned: that the server never sends a writer its own write (the SDK tests fake the server).
 
