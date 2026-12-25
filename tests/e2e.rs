@@ -675,6 +675,44 @@ async fn a_member_that_never_drains_is_dropped_as_a_straggler_and_the_resize_goe
     a.flush_shared(&svc).await.unwrap();
 }
 
+/// README: "removing a member's access replaces the file". The member who stays is moved to a new file and its
+/// writes resume there; the removed member is told it lost the service.
+#[tokio::test]
+async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
+    let s = Server::start().await;
+    let (a, b, svc) = rotation_rig(&s, "t_revoke_rotates").await;
+    a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
+
+    let p = next_pending(&a).await;
+    let committed = match a.drain_for_rotation(&p).await.unwrap() {
+        RotationOutcome::Committed(c) => c,
+        RotationOutcome::Prepared(r) => {
+            let fill = a.begin_fill(&p, &r).unwrap();
+            match a.finish_fill(fill).await.unwrap() {
+                RotationOutcome::Committed(c) => c,
+                other => panic!("the fill must commit: {other:?}"),
+            }
+        }
+        other => panic!("the member who stays must reach a new file: {other:?}"),
+    };
+    assert_ne!(committed.new_file_id, committed.old_file_id);
+
+    let mut told = false;
+    for _ in 0..20 {
+        if let SharedEvent::Loss(l) = b.poll_shared_events(WAIT).await.unwrap() {
+            assert_eq!(l.kind, commy_wire::LossKind::Revoked);
+            told = true;
+            break;
+        }
+    }
+    assert!(told, "the removed member must be told it lost the service");
+
+    // Writers who stay resume on the new file.
+    a.shared_write(&svc, 12, b"after").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    assert_eq!(a.shared_read(&svc, 12, 5).await.unwrap(), b"after");
+}
+
 // ---- mTLS (commy 0.29.0: a client certificate naming `commy://<tenant>/<client_id>` is the login) ----
 
 struct MtlsPki {
