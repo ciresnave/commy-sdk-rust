@@ -76,6 +76,8 @@ if session.poll_shared_updates(Duration::from_secs(1)).await? {
 A service is closed to local mapping until a member holding `service:admin` on it opens it with `Session::set_local_mapping(&service_id, true)`.
 Resizing a service and removing a member's access replace the file ("rotation"); [ARCHITECTURE.md](ARCHITECTURE.md) explains how
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
+Removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis; a member that had
+already mapped the old file keeps what it had read. A member who stays receives a `RotationCommit` and switches with `Session::complete_rotation`.
 
 ## Where to read next
 

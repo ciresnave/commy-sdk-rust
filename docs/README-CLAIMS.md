@@ -49,3 +49,6 @@ Also unpinned: that the server never sends a writer its own write (the SDK tests
 
 ## Result of the first run of readme_claims (729dc0f)
 - `the_install_line_names_this_crates_major_and_minor`: passed. `api_md_lists_every_public_session_method`: FAILED naming 8 methods: `client`, `request_rotation`, `drain_for_rotation`, `begin_fill`, `finish_fill`, `abort_fill`, `complete_rotation` are listed in API.md but not in the `` `name( `` form the test required (test too strict, fixed to also accept `.name(` and `` `name` ``); `read_audit` was missing from API.md entirely, so the claim "API.md lists every `Session` method" was false until the `read_audit` row was added. Re-run pending.
+
+## Revoke (e2e removing_a_member_moves_the_member_who_stays_to_a_new_file, commy 0.35.5)
+- First run: no `RotationPending` reached the member who stays. Second run: the member who stays gets a `RotationCommit`; writing before `complete_rotation` fails with `InvalidRequest`; the test now calls `complete_rotation` and the README says so. Result of the third run is in the PR.

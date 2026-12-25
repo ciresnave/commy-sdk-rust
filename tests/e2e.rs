@@ -683,39 +683,26 @@ async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
     let (a, b, svc) = rotation_rig(&s, "t_revoke_rotates").await;
     a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
 
-    // What the member who stays is told: a pending rotation to drain, or the commit itself. Record everything.
+    // What the member who stays is told: on commy 0.35.5 it is a `RotationCommit` (no `RotationPending` to drain;
+    // the first run of this test, which waited for a pending rotation, saw none). Every event is printed.
     let mut seen = Vec::new();
     let mut committed = None;
     for _ in 0..20 {
         match a.poll_shared_events(WAIT).await.unwrap() {
             SharedEvent::None => {}
-            SharedEvent::RotationPending(p) => {
-                seen.push("RotationPending".to_string());
-                match a.drain_for_rotation(&p).await.unwrap() {
-                    RotationOutcome::Committed(c) => committed = Some(c),
-                    RotationOutcome::Prepared(r) => {
-                        let fill = a.begin_fill(&p, &r).unwrap();
-                        match a.finish_fill(fill).await.unwrap() {
-                            RotationOutcome::Committed(c) => committed = Some(c),
-                            other => panic!("the fill must commit: {other:?}"),
-                        }
-                    }
-                    other => panic!("unexpected drain outcome: {other:?}"),
-                }
-            }
             SharedEvent::RotationCommit(c) => {
                 seen.push(format!("RotationCommit {c:?}"));
                 committed = Some(c);
+                break;
             }
             other => seen.push(format!("{other:?}")),
         }
-        if committed.is_some() {
-            break;
-        }
     }
-    let committed = committed.unwrap_or_else(|| {
-        panic!("the member who stays never reached a new file; it saw {seen:?}")
-    });
+    eprintln!("events seen by the member who stays: {seen:?}");
+    let committed = committed
+        .unwrap_or_else(|| panic!("the member who stays got no RotationCommit; it saw {seen:?}"));
+    // The commit names the new file; the member switches to it with `complete_rotation`.
+    a.complete_rotation(&committed).await.unwrap();
     assert_ne!(committed.new_file_id, committed.old_file_id);
 
     let mut told = false;
