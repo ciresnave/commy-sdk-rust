@@ -21,6 +21,19 @@ fn session_methods(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// The methods in `methods` that `api` does not name. API.md names a method as `name(args)`, `.name(` or a bare `name`.
+fn unlisted(methods: &[String], api: &str) -> Vec<String> {
+    methods
+        .iter()
+        .filter(|m| {
+            !(api.contains(&format!("`{m}("))
+                || api.contains(&format!(".{m}("))
+                || api.contains(&format!("`{m}`")))
+        })
+        .cloned()
+        .collect()
+}
+
 #[test]
 fn api_md_lists_every_public_session_method() {
     let methods = session_methods(&read("src/session.rs"));
@@ -28,17 +41,31 @@ fn api_md_lists_every_public_session_method() {
     for known in ["create_service", "poll_shared_updates", "set_local_mapping"] {
         assert!(methods.iter().any(|m| m == known), "scan missed {known}");
     }
-    let api = read("API.md");
-    let missing: Vec<&String> = methods
-        .iter()
-        .filter(|m| {
-            // API.md names a method as `name(args)`, `.name(` or a bare `name`.
-            !(api.contains(&format!("`{m}("))
-                || api.contains(&format!(".{m}("))
-                || api.contains(&format!("`{m}`")))
-        })
-        .collect();
+    let missing = unlisted(&methods, &read("API.md"));
     assert!(missing.is_empty(), "API.md does not list: {missing:?}");
+}
+
+#[test]
+fn the_api_md_check_goes_red_when_a_row_is_removed() {
+    let methods = session_methods(&read("src/session.rs"));
+    let api = read("API.md");
+    // Known-bad: the same check against API.md with each of three differently written entries removed.
+    for (name, marker) in [
+        ("read_audit", "`read_audit("),
+        ("set_local_mapping", "`set_local_mapping("),
+        ("begin_fill", "`begin_fill`"),
+    ] {
+        assert!(
+            api.contains(marker),
+            "{marker} is not in API.md: the control is void"
+        );
+        let without = api.replace(marker, "REMOVED");
+        let missing = unlisted(&methods, &without);
+        assert!(
+            missing.iter().any(|m| m == name),
+            "removing {marker} was not reported (missing: {missing:?})"
+        );
+    }
 }
 
 #[test]
