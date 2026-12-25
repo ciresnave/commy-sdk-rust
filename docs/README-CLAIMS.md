@@ -1,0 +1,44 @@
+# README claims and what proves them
+
+Taken by hand (no agent) from `README.md` at origin/lane/mutation-misses-5 c2ee3e9 (99 lines). 32 claim sentences:
+19 tested by name, 7 read by hand, 2 partly tested, 4 untested. (The first counts sent to the PM, 29 and then 32 with 16 or 19 tested,
+are replaced by this list.)
+
+## Tested by name (19)
+1. Local-map clients share the file; elsewhere a private mirror -> e2e `local_mode_shares_one_mapping_between_clients_and_with_remote_ones`
+2. Remote mirror stays in sync through range messages -> e2e `remote_mode_two_clients_exchange_ranges`
+3. `authenticate` returns a `Session` -> e2e `connect_authenticate_and_disconnect`
+4. Login-bound methods need a `Session` -> `compile_fail,E0624` doctest in `src/lib.rs`
+5. The first example compiles -> README `include_str` doctest (compile only, `no_run`)
+6. A self-signed server is refused until its root is trusted -> `connection.rs` `self_signed_server_is_trusted_only_with_its_root`
+7. Same, end to end -> e2e `client_without_the_root_certificate_is_refused`
+8. `create_service` takes the size in bytes -> `create_service_sends_the_requested_size`
+9. `create_service` returns the id -> e2e `service_lifecycle_and_heartbeat`
+10. A new service is closed to local mapping -> e2e `local_rig` asserts `open_shared == None`
+11. After `set_local_mapping(true)`, `open_shared` returns `Some(file_id)` (both clients get the same id; the `u32` type is compiled by the doctest) -> e2e `local_mode_shares_one_mapping_between_clients_and_with_remote_ones` (`.expect("local mapping")`, `assert_eq!(fa, fb)`)
+12. A write sends nothing until flushed -> `a_write_sends_nothing_until_it_is_flushed`
+13. Flush sends the changed ranges -> `flush_sends_ranges_only_and_adopts_the_ack_seq`
+14. A remote mirror applies other members' bytes -> `inbound_frame_updates_the_mirror_without_echoing`
+15. A locally mapped file only re-baselines -> `ranges_updated_during_poll_is_rebaselined_and_not_flushed`
+16. `poll_shared_updates` is `false` on timeout (`true` when applied) -> `poll_with_nothing_pending_returns_false`; e2e remote test for `true`
+17. Own writes are not applied back (client half) -> `your_own_write_is_not_applied_back_to_you`, `a_locally_mapped_writer_is_not_told_about_its_own_write`
+18. `shared_read` returns a `Vec<u8>` -> README doctest + e2e `remote_mode_two_clients_exchange_ranges`
+19. The golden vectors run in `tests/wire_vectors.rs` -> `every_valid_wire_control_message_round_trips_through_the_sdk_types`, `invalid_wire_control_messages_are_refused_by_the_sdk_too`, `the_documented_tolerances_are_real_invalid_vectors`, `the_documented_gaps_are_real_wire_message_types`, `every_wire_error_code_spelling_is_read`
+
+## Read by hand, no test (7)
+`PLATFORMS.md`, `ARCHITECTURE.md`, `ROADMAP.md` exist; `with_tls_root_pem` takes `impl Into<Vec<u8>>` (a `String` or bytes, not a path);
+the MSRV is `rust-version` in `Cargo.toml`; "CI does this on six platforms" (workflow: one ubuntu e2e job plus five e2e-platform legs);
+LICENSE is MIT, Eric Evans; the install line `0.23` (now also pinned by `tests/readme_claims.rs`, not built); the e2e feature and `COMMY_BIN`
+(`Cargo.toml` `required-features`, `tests/e2e.rs`).
+
+## Partly tested (2)
+- "Needs `service:admin`": the SDK passing a refusal on is tested (`set_local_mapping_surfaces_a_refusal`); the server's rule is not.
+- "Removing a member's access replaces the file": e2e `a_client_without_a_grant_is_denied_until_granted_and_again_after_revocation` shows the revoked client gets `Loss{Revoked}`, loses its mapping and is refused on re-open; that the file switches for the members who stay is not asserted.
+
+## Untested (4)
+- "`API.md` lists every `Session` method" (test written, not built: `tests/readme_claims.rs`)
+- "`MIGRATION_GUIDE.md` has one section per breaking release, 0.14 and later"
+- The pre-1.0 status sentence (policy)
+- Line 3, what the Commy server does (about the server, not this crate)
+
+Also unpinned: that the server never sends a writer its own write (the SDK tests fake the server).
