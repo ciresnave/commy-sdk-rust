@@ -56,6 +56,10 @@ name = "wire_vectors"
 path = "tests/wire_vectors.rs"
 
 [[test]]
+name = "readme_claims"
+path = "tests/readme_claims.rs"
+
+[[test]]
 name = "server_behavior_tests"
 path = "tests/server_behavior_tests.rs"
 
