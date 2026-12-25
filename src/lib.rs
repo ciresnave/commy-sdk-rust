@@ -59,6 +59,14 @@
 //! use commy_sdk_rust::file_accessor::LocalFileAccessor;
 //! ```
 //!
+//! A `Client` that has not authenticated cannot call the login-bound methods (they are crate-private); only the `Session` that `authenticate` returns does:
+//!
+//! ```compile_fail,E0624
+//! async fn f(client: commy_sdk_rust::Client) {
+//!     let _ = client.create_service("tenant", "counters", 65_536).await;
+//! }
+//! ```
+//!
 //! ```compile_fail,E0432
 //! use commy_sdk_rust::file_accessor::RemoteFileAccessor;
 //! ```

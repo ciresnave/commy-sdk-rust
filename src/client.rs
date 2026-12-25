@@ -323,7 +323,11 @@ impl Client {
                     if r.request_id == request_id =>
                 {
                     if !r.success {
-                        return Err(CommyError::AuthenticationFailed(r.message));
+                        return Err(CommyError::AuthenticationFailed(auth_refusal(
+                            &r.message,
+                            tenant_id,
+                            &credentials,
+                        )));
                     }
                     let auth_context =
                         AuthContext::new(tenant_id.to_string(), r.permissions.unwrap_or_default());
@@ -1791,6 +1795,24 @@ impl Client {
 }
 
 /// How long a call waits for its reply.
+/// The text of a refused authentication. `AuthenticationFailed`'s own Display already starts with
+/// "Authentication failed: ", so a server reason that only repeats those words (or is empty) is
+/// replaced by what this client knows: the tenant and the kind of credential it presented.
+fn auth_refusal(message: &str, tenant_id: &str, credentials: &AuthCredentials) -> String {
+    let text = message.trim().trim_end_matches(['.', '!']).trim();
+    if !text.is_empty() && !text.eq_ignore_ascii_case("authentication failed") {
+        return message.to_string();
+    }
+    let kind = match credentials {
+        AuthCredentials::ApiKey { .. } => "API key",
+        AuthCredentials::Jwt { .. } => "JWT",
+        AuthCredentials::Basic { .. } => "username and password",
+        AuthCredentials::Custom { .. } => "custom",
+        AuthCredentials::Mtls => "client certificate",
+    };
+    format!("the server refused the {kind} credentials for tenant {tenant_id} and gave no reason")
+}
+
 const CALL_WAIT: Duration = Duration::from_secs(10);
 
 /// Is a reply that echoes `echoed` the answer to call `id`? An echo decides; with none (a server
@@ -2101,6 +2123,102 @@ mod tests {
     // ─────────────────────────────────────────────────────────────────────────
     // Authentication edge-case tests
     // ─────────────────────────────────────────────────────────────────────────
+
+    /// `connect` really connects: a refused address is an error that leaves the client
+    /// disconnected, and a listening server leaves it connected with a connection to use.
+    #[tokio::test]
+    async fn connect_fails_on_a_refused_address_and_succeeds_on_a_listening_server() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = free.local_addr().unwrap();
+        drop(free);
+        let client = Client::new(format!("ws://{dead}"));
+        assert!(client.connect().await.is_err(), "nothing listens there");
+        assert!(!client.is_connected().await);
+        assert!(matches!(
+            client.connection_state().await,
+            ConnectionState::Disconnected
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(ws);
+        });
+        let client = Client::new(format!("ws://{addr}"));
+        client.connect().await.expect("a listening server accepts");
+        assert!(client.is_connected().await);
+        assert!(client.connection.read().await.is_some());
+        server.abort();
+    }
+
+    /// End to end: the server's refusal "Authentication failed" reaches the caller as text that
+    /// names the tenant and credential kind, not as a doubled prefix.
+    #[tokio::test]
+    async fn authenticate_shows_what_was_refused_when_the_server_gives_no_reason() {
+        let client = Client::new("wss://test");
+        let (conn, server_tx, mut client_rx) = crate::connection::Connection::new_for_test();
+        tokio::spawn(async move {
+            let Some(crate::message::ClientMessage::Authenticate(a)) = client_rx.recv().await
+            else {
+                panic!("expected Authenticate");
+            };
+            server_tx
+                .send(crate::message::ServerMessage::AuthenticationResult(
+                    commy_wire::AuthenticationResult {
+                        request_id: a.request_id,
+                        success: false,
+                        message: "Authentication failed".to_string(),
+                        server_version: "0.1.0".to_string(),
+                        client_id: None,
+                        permissions: None,
+                        expires_in_seconds: None,
+                    },
+                ))
+                .expect("reply");
+        });
+        client.inject_connection_for_test(conn).await;
+        let creds = crate::message::AuthCredentials::ApiKey {
+            key: "bad_key".into(),
+        };
+        let err = client.authenticate("tenant_a", creds).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Authentication failed: the server refused the API key credentials for tenant tenant_a and gave no reason"
+        );
+    }
+
+    /// A refusal that only repeats "Authentication failed" says nothing; the shown text names the
+    /// tenant and the credential kind instead. A real reason from the server is passed on as is.
+    #[test]
+    fn a_refusal_that_repeats_the_prefix_is_replaced_by_what_the_client_knows() {
+        let key = AuthCredentials::ApiKey {
+            key: "k".to_string().into(),
+        };
+        for repeated in ["Authentication failed", "authentication failed.", " ", ""] {
+            let shown =
+                CommyError::AuthenticationFailed(auth_refusal(repeated, "acme", &key)).to_string();
+            assert_eq!(
+                shown,
+                "Authentication failed: the server refused the API key credentials for tenant acme and gave no reason",
+                "for {repeated:?}"
+            );
+        }
+        let shown = CommyError::AuthenticationFailed(auth_refusal(
+            "token expired",
+            "acme",
+            &AuthCredentials::Mtls,
+        ))
+        .to_string();
+        assert_eq!(shown, "Authentication failed: token expired");
+        let mtls = auth_refusal("", "t1", &AuthCredentials::Mtls);
+        assert!(
+            mtls.contains("client certificate credentials for tenant t1"),
+            "{mtls}"
+        );
+    }
 
     /// #2 (SDK): authenticate where server responds with success=false must
     /// return Err(AuthenticationFailed), not Err(Timeout).
@@ -3167,6 +3285,32 @@ mod shared_tests {
     }
 
     #[tokio::test]
+    async fn a_locally_mapped_writer_is_not_told_about_its_own_write() {
+        let (client, to_client, mut from_client, _d) = rig().await;
+        client.shared_write("svc", 100, b"hi").await.unwrap();
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::RangesChanged(r) = recv_or_fail(&mut from_client).await else {
+                panic!("expected RangesChanged");
+            };
+            to_client.send(ack(&r.request_id, 4)).unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 4);
+        // The server sends the writer nothing for its own flush: the poll reports nothing applied.
+        assert!(!client
+            .poll_shared_updates(Duration::from_millis(150))
+            .await
+            .unwrap());
+        assert_eq!(&client.shared_read("svc", 100, 2).await.unwrap()[..], b"hi");
+        assert_eq!(client.flush_shared("svc").await.unwrap(), 0);
+        assert!(
+            from_client.try_recv().is_err(),
+            "a second flush sent something"
+        );
+    }
+
+    #[tokio::test]
     async fn unknown_service_is_not_found_and_out_of_bounds_is_invalid_offset() {
         let (client, _t, _f, _d) = rig().await;
         assert!(matches!(
@@ -3373,6 +3517,75 @@ mod remote_tests {
         assert_eq!(res.unwrap(), 7);
         assert_eq!(client.flush_shared("svc").await.unwrap(), 0);
         assert!(from_client.try_recv().is_err(), "nothing left to flush");
+    }
+
+    /// README: `shared_write` sends nothing; `flush_shared` reports the changed range.
+    #[tokio::test]
+    async fn a_write_sends_nothing_until_it_is_flushed() {
+        let (client, to_client, mut from_client) = rig().await;
+        open(&client, &to_client, &mut from_client).await.unwrap();
+        client.shared_write("svc", 2, b"hi").await.unwrap();
+        assert!(from_client.try_recv().is_err(), "a write sent something");
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::Range(r) = recv_or_fail(&mut from_client).await else {
+                panic!("expected the changed range");
+            };
+            assert_eq!((r.offset, r.data.as_slice()), (2, &b"hi"[..]));
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
+                panic!("expected FlushEnd");
+            };
+            to_client
+                .send(ServerMessage::FlushAck(commy_wire::FlushAck {
+                    request_id: e.request_id,
+                    file_id: e.file_id,
+                    seq: 9,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        assert_eq!(res.unwrap(), 9);
+    }
+
+    /// README: "your own writes are not applied back to you". After a write and its flush, a poll
+    /// reports nothing (only other members' updates are `true`), the bytes stay as written and a
+    /// second flush has nothing left to send.
+    #[tokio::test]
+    async fn your_own_write_is_not_applied_back_to_you() {
+        let (client, to_client, mut from_client) = rig().await;
+        open(&client, &to_client, &mut from_client).await.unwrap();
+        client.shared_write("svc", 2, b"hi").await.unwrap();
+        let fut = client.flush_shared("svc");
+        let drive = async {
+            let ClientMessage::Range(_) = recv_or_fail(&mut from_client).await else {
+                panic!("expected the changed range");
+            };
+            let ClientMessage::FlushEnd(e) = recv_or_fail(&mut from_client).await else {
+                panic!("expected FlushEnd");
+            };
+            to_client
+                .send(ServerMessage::FlushAck(commy_wire::FlushAck {
+                    request_id: e.request_id,
+                    file_id: e.file_id,
+                    seq: 3,
+                }))
+                .unwrap();
+        };
+        let (res, ()) = tokio::join!(fut, drive);
+        res.unwrap();
+        assert!(
+            !client
+                .poll_shared_updates(Duration::from_millis(150))
+                .await
+                .unwrap(),
+            "the writer was told about its own write"
+        );
+        assert_eq!(&client.shared_read("svc", 2, 2).await.unwrap()[..], b"hi");
+        assert_eq!(client.flush_shared("svc").await.unwrap(), 0);
+        assert!(
+            from_client.try_recv().is_err(),
+            "a second flush sent something"
+        );
     }
 
     #[tokio::test]
@@ -4799,6 +5012,17 @@ mod grant_tests {
         (client, server_tx, client_rx)
     }
 
+    /// The next message the client sent, or `None` if it sent nothing within 3 s: a mutated call that
+    /// sends nothing must fail the test, not leave it waiting.
+    async fn next_sent(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::message::ClientMessage>,
+    ) -> Option<crate::message::ClientMessage> {
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
     fn sent_id(m: Option<crate::message::ClientMessage>) -> String {
         use crate::message::ClientMessage as C;
         match m.expect("the call sent nothing") {
@@ -4825,7 +5049,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.get_service("tenant_a", "svc").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |sid: &str, echo: &str| crate::message::ServerMessage::Service {
             service_id: sid.to_string(),
             service_name: "svc".to_string(),
@@ -4844,7 +5068,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.create_tenant("new", "New").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |ok: bool, echo: &str| crate::message::ServerMessage::TenantResult {
             success: ok,
             tenant_id: "new".to_string(),
@@ -4862,7 +5086,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx
             .send(crate::message::ServerMessage::Error {
                 code: crate::message::ErrorCode::NotFound,
@@ -4882,10 +5106,10 @@ mod grant_tests {
             .delete_service_waiting("tenant_a", "a", Duration::from_millis(30))
             .await;
         assert!(matches!(first, Err(CommyError::Timeout)));
-        let stale_id = sent_id(client_rx.recv().await);
+        let stale_id = sent_id(next_sent(&mut client_rx).await);
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_service("tenant_a", "b").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(result_reply(&stale_id, false)).unwrap();
         server_tx.send(result_reply(&id, true)).unwrap();
         h.await.unwrap().unwrap();
@@ -4897,7 +5121,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_service("tenant_a", "a").await });
-        let _ = sent_id(client_rx.recv().await);
+        let _ = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(result_reply("a-random-uuid", true)).unwrap();
         h.await.unwrap().unwrap();
     }
@@ -4908,14 +5132,20 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.heartbeat().await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         let reply = |echo: &str| crate::message::ServerMessage::Heartbeat {
             timestamp: "t".to_string(),
             request_id: Some(echo.to_string()),
         };
         server_tx.send(reply("someone-else")).unwrap();
         server_tx.send(reply(&id)).unwrap();
-        h.await.unwrap().unwrap();
+        // The answer ends the wait at once; a heartbeat that never recognised it would sit out
+        // the whole `CALL_WAIT` and still return Ok.
+        tokio::time::timeout(Duration::from_secs(3), h)
+            .await
+            .expect("the heartbeat must end on its own reply")
+            .unwrap()
+            .unwrap();
         // Both were read: the first skipped, the second taken. Nothing is left queued.
         let guard = client.connection.read().await;
         let left =
@@ -4969,7 +5199,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.heartbeat().await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(push_pending("r1")).unwrap();
         server_tx
             .send(crate::message::ServerMessage::Heartbeat {
@@ -4994,7 +5224,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx.send(push_pending("r1")).unwrap();
         server_tx.send(push_pending("r2")).unwrap();
         server_tx.send(result_reply(&id, true)).unwrap();
@@ -5019,7 +5249,7 @@ mod grant_tests {
         let (client, server_tx, mut client_rx) = echo_rig().await;
         let c = client.clone();
         let h = tokio::spawn(async move { c.delete_tenant("tenant_a").await });
-        let id = sent_id(client_rx.recv().await);
+        let id = sent_id(next_sent(&mut client_rx).await);
         server_tx
             .send(crate::message::ServerMessage::Error {
                 code: crate::message::ErrorCode::NotFound,

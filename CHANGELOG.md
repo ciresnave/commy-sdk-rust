@@ -4,6 +4,12 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [0.23.10] - 2026-12-25 (allocated by pm-assist; tests and docs, not breaking)
+
+- Docs: the README now says that your own writes are never sent back to you, so a lone writer's `poll_shared_updates` returns `false`; the new test `your_own_write_is_not_applied_back_to_you` pins it.
+- Dependencies: `Cargo.lock` refreshed to the newest compatible versions (64 packages, among them tokio 1.55, rustls 0.23.49, uuid 1.30). rustls 0.23.49 deprecates `ClientConfig::builder()` and the server-side equivalents, so the TLS configs name their crypto provider (the process default if one is installed, otherwise the `aws-lc-rs` one this crate already enabled); behaviour is unchanged.
+- Fixed: a refused `authenticate` whose server reason only repeated "Authentication failed" showed the words twice ("Authentication failed: Authentication failed"); it now says which tenant and which kind of credential the server refused. A reason the server does give is passed on unchanged. A heartbeat test now fails if the client does not end its wait on its own reply. `connect` and the heartbeat wait are covered by tests that fail when either does nothing.
+
 ## [0.23.9] - 2026-12-24 (allocated by pm-assist; tests and docs, not breaking)
 
 - Tests and docs only: fake-peer tests for the `local_map` bounds and offers, the rotation wait deadlines, the reconnect and abandoned-id bounds and more `Session` arguments; every scripted-peer receive in the client tests now fails after 3 s instead of stalling a mutated run. `docs/MUTATION.md` records the reruns.
