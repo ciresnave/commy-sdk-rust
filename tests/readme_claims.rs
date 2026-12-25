@@ -31,7 +31,12 @@ fn api_md_lists_every_public_session_method() {
     let api = read("API.md");
     let missing: Vec<&String> = methods
         .iter()
-        .filter(|m| !api.contains(&format!("`{m}(")))
+        .filter(|m| {
+            // API.md names a method as `name(args)`, `.name(` or a bare `name`.
+            !(api.contains(&format!("`{m}("))
+                || api.contains(&format!(".{m}("))
+                || api.contains(&format!("`{m}`")))
+        })
         .collect();
     assert!(missing.is_empty(), "API.md does not list: {missing:?}");
 }

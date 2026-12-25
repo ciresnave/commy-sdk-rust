@@ -34,6 +34,7 @@ A tenant-bound handle; `Session` is `Clone`. `session.client()`, `tenant_id()` a
 | `get_service(name)` | an existing service (read-only, no side effects) |
 | `delete_service(name)` | delete a service |
 | `create_tenant(id, name)`, `delete_tenant(id)` | tenant administration (needs the rights) |
+| `read_audit(after: Option, limit: Option)` | one page of the tenant's audit log, oldest first, each entry verified against its own hash; needs `tenant:admin`; when `more` is true, ask again with `after` set to the last entry's `seq` |
 
 **Access** (`grant` / `revoke` need admin rights on the tenant or service)
 

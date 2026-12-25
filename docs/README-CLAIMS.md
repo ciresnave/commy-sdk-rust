@@ -46,3 +46,6 @@ Also unpinned: that the server never sends a writer its own write (the SDK tests
 ## Red-first plan for `tests/readme_claims.rs` (not run yet)
 - `api_md_lists_every_public_session_method` breaks when a public `Session` method has no `` `name( `` entry in `API.md`: known-bad = delete the `set_local_mapping` row from `API.md` (expect: fails naming `set_local_mapping`); positive control inside the test: the scan must find `create_service`, `poll_shared_updates`, `set_local_mapping`.
 - `the_install_line_names_this_crates_major_and_minor` breaks when the README install line is not `commy-sdk-rust = "<major>.<minor>"` of `CARGO_PKG_VERSION`: known-bad = change the README line to `"0.22"` (expect: fails with "README install line does not say 0.23").
+
+## Result of the first run of readme_claims (729dc0f)
+- `the_install_line_names_this_crates_major_and_minor`: passed. `api_md_lists_every_public_session_method`: FAILED naming 8 methods: `client`, `request_rotation`, `drain_for_rotation`, `begin_fill`, `finish_fill`, `abort_fill`, `complete_rotation` are listed in API.md but not in the `` `name( `` form the test required (test too strict, fixed to also accept `.name(` and `` `name` ``); `read_audit` was missing from API.md entirely, so the claim "API.md lists every `Session` method" was false until the `read_audit` row was added. Re-run pending.
