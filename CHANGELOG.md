@@ -4,6 +4,11 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## [0.23.11] - 2026-12-26 (allocated by pm-assist; docs and tests, not breaking)
+
+- Docs: the README says that removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis (a member that had already mapped the old file keeps what it had read), and that a member who stays receives a `RotationCommit` and switches with `Session::complete_rotation`. `API.md` now lists `read_audit`.
+- Tests: `docs/README-CLAIMS.md` lists each README claim with the test or reading behind it; new tests pin that `API.md` lists every public `Session` method and that the README install line names this crate's major and minor version; an end-to-end test covers removing a member.
+
 ## [0.23.10] - 2026-12-25 (allocated by pm-assist; tests and docs, not breaking)
 
 - Docs: the README now says that your own writes are never sent back to you, so a lone writer's `poll_shared_updates` returns `false`; the new test `your_own_write_is_not_applied_back_to_you` pins it.

@@ -675,6 +675,52 @@ async fn a_member_that_never_drains_is_dropped_as_a_straggler_and_the_resize_goe
     a.flush_shared(&svc).await.unwrap();
 }
 
+/// README: "removing a member's access replaces the file". The member who stays is moved to a new file and its
+/// writes resume there; the removed member is told it lost the service.
+#[tokio::test]
+async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
+    let s = Server::start().await;
+    let (a, b, svc) = rotation_rig(&s, "t_revoke_rotates").await;
+    a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
+
+    // What the member who stays is told: on commy 0.35.5 it is a `RotationCommit` (no `RotationPending` to drain;
+    // the first run of this test, which waited for a pending rotation, saw none). Every event is printed.
+    let mut seen = Vec::new();
+    let mut committed = None;
+    for _ in 0..20 {
+        match a.poll_shared_events(WAIT).await.unwrap() {
+            SharedEvent::None => {}
+            SharedEvent::RotationCommit(c) => {
+                seen.push(format!("RotationCommit {c:?}"));
+                committed = Some(c);
+                break;
+            }
+            other => seen.push(format!("{other:?}")),
+        }
+    }
+    eprintln!("events seen by the member who stays: {seen:?}");
+    let committed = committed
+        .unwrap_or_else(|| panic!("the member who stays got no RotationCommit; it saw {seen:?}"));
+    // The commit names the new file; the member switches to it with `complete_rotation`.
+    a.complete_rotation(&committed).await.unwrap();
+    assert_ne!(committed.new_file_id, committed.old_file_id);
+
+    let mut told = false;
+    for _ in 0..20 {
+        if let SharedEvent::Loss(l) = b.poll_shared_events(WAIT).await.unwrap() {
+            assert_eq!(l.kind, commy_wire::LossKind::Revoked);
+            told = true;
+            break;
+        }
+    }
+    assert!(told, "the removed member must be told it lost the service");
+
+    // Writers who stay resume on the new file.
+    a.shared_write(&svc, 12, b"after").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    assert_eq!(a.shared_read(&svc, 12, 5).await.unwrap(), b"after");
+}
+
 // ---- mTLS (commy 0.29.0: a client certificate naming `commy://<tenant>/<client_id>` is the login) ----
 
 struct MtlsPki {
