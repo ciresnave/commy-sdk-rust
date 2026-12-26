@@ -52,6 +52,8 @@ jobs:
       # Every feature except `e2e`, which needs a server binary and has its own job.
       - run: cargo test --locked --no-fail-fast
 
+  # No i686-pc-windows-msvc leg: `aws-lc-sys` 0.48.0 does not build for it on a Windows host even with AWS_LC_SYS_PREBUILT_NASM=1 (the C probe
+  # `stdalign_check.c` fails under the x86 cl.exe, then NASM is reported missing); tried 2026-12-26, so the leg was removed rather than kept red.
   # musl and 32-bit legs: the trap crate (`dirty-ranges`) is TESTED on these targets in its own CI; these legs run this crate's unit and
   # integration tests on them (no e2e: that needs a commy server binary built for the target). Not required checks until green once.
   test-targets:
@@ -64,7 +66,6 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: ubuntu-latest, target: i686-unknown-linux-gnu }
-          - { os: windows-latest, target: i686-pc-windows-msvc }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -74,6 +75,11 @@ jobs:
       - name: musl tools and 32-bit C runtime
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-multilib
+      # `aws-lc-sys` compiles C for the target: on musl that needs musl-gcc as the target's C compiler (auth-framework's release job sets the same
+      # variable for its aarch64 musl build). Unproven until a runner log shows it.
+      - name: musl C compiler
+        if: contains(matrix.target, 'musl')
+        run: echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
 
   e2e:
