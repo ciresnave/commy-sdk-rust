@@ -6,6 +6,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 ## [Unreleased]
 
+- Docs: the README says how a second member joins an existing service (`Session::get_service(name)`, then its `id`), names `Session::revoke`, and says the member who stays gets the `RotationCommit` from `poll_shared_events`. A compile-checked doctest covers the join line.
 - Docs: `ROADMAP.md` rows `mtls-credential` and `drop-chrono` now say which release shipped them (0.22.0, 0.20.0) instead of "on branch".
 
 ## [0.23.11] - 2026-12-26 (allocated by pm-assist; docs and tests, not breaking)

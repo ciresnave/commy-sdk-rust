@@ -44,6 +44,16 @@ A server with a self-signed certificate (a default dev server) is refused until 
 `Client::new(url).with_tls_root_pem(cert_pem)`, before `connect()`; `cert_pem` is the certificate's PEM text (a `String` or bytes,
 not a path). `create_service(name, size)` takes the size in bytes and returns the new service's id as a `String`.
 
+Another member of the tenant joins an existing service by name; the service's `id` is what the share calls below take:
+
+```rust,no_run
+# async fn f(session: commy_sdk_rust::Session) -> commy_sdk_rust::Result<()> {
+let service_id = session.get_service("counters").await?.id;
+# let _ = service_id;
+# Ok(())
+# }
+```
+
 ## Share bytes
 
 Open the service locally when the server offers a mapping, otherwise as a remote mirror; write, flush, and apply what others flushed.
@@ -77,7 +87,7 @@ A service is closed to local mapping until a member holding `service:admin` on i
 Resizing a service and removing a member's access replace the file ("rotation"); [ARCHITECTURE.md](ARCHITECTURE.md) explains how
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
 Removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis; a member that had
-already mapped the old file keeps what it had read. A member who stays receives a `RotationCommit` and switches with `Session::complete_rotation`.
+already mapped the old file keeps what it had read. You remove a member with `session.revoke(client_id, Some(&service_id), &[])`. A member who stays receives a `RotationCommit` from `poll_shared_events` and switches with `Session::complete_rotation`.
 
 ## Where to read next
 
