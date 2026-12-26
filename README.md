@@ -43,6 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 A server with a self-signed certificate (a default dev server) is refused until you trust its certificate:
 `Client::new(url).with_tls_root_pem(cert_pem)`, before `connect()`; `cert_pem` is the certificate's PEM text (a `String` or bytes,
 not a path). `create_service(name, size)` takes the size in bytes and returns the new service's id as a `String`.
+The server issues no keys: the tenant's database, its users and their API keys are created with `auth-framework`, one user and key per member (a tenant must already have its database; a login never creates one). The Commy server's [AUTHENTICATION.md](https://github.com/ciresnave/commy/blob/main/docs/AUTHENTICATION.md) ("Provisioning a tenant") and its `examples/provision_tenant.rs` show how.
 
 Another member of the tenant joins an existing service by name; the service's `id` is what the share calls below take:
 
@@ -102,7 +103,7 @@ admin.revoke(&member_id, Some(&service_id), &[]).await?;
 for _ in 0..20 {
     // One event per call; others (such as `Loss`) can arrive first, so poll until the commit.
     if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
-        admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused
+        admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused; the service id stays the same
         break;
     }
 }
