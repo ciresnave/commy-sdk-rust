@@ -52,6 +52,30 @@ jobs:
       # Every feature except `e2e`, which needs a server binary and has its own job.
       - run: cargo test --locked --no-fail-fast
 
+  # musl and 32-bit legs: the trap crate (`dirty-ranges`) is TESTED on these targets in its own CI; these legs run this crate's unit and
+  # integration tests on them (no e2e: that needs a commy server binary built for the target). Not required checks until green once.
+  test-targets:
+    name: test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: i686-unknown-linux-gnu }
+          - { os: windows-latest, target: i686-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: musl tools and 32-bit C runtime
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-multilib
+      - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
+
   e2e:
     name: e2e (real commy server)
     runs-on: ubuntu-latest
