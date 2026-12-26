@@ -111,6 +111,16 @@ for _ in 0..20 {
 # }
 ```
 
+## What this README does not cover
+
+Questions a first reader asks that this crate cannot answer, and where to read them:
+
+- **How members learn each other's client ids.** The SDK has no directory; `session.client().id()` is the id, and how your programs pass it to an administrator is your design.
+- **Scope names, the administrator's scopes, and what a read-only member needs.** Tenant-level scopes come from the credential and per-service read, write and admin from grants: see "What a credential grants" in the Commy server's [AUTHENTICATION.md](https://github.com/ciresnave/commy/blob/main/docs/AUTHENTICATION.md). Only `service:write` as a grant is shown by a test here.
+- **What a member that holds no grant sees, beyond `PermissionDenied` on `open_remote`.** Not tested here for the other calls.
+- **Whether a remote mirror (no local mapping) rotates the same way as a locally mapped file.** The revoke example above is the remote-mirror path in the test; the locally mapped path is covered by `local_mode_resize_is_filled_through_the_prepared_file` for a resize only.
+- **What a removed member's later calls return.** The test shows it receives `Loss` (kind revoked) and is refused when it opens the service again; other calls are not tested.
+
 ## Where to read next
 
 | file | what it is |
