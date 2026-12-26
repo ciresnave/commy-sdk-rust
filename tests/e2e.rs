@@ -721,6 +721,50 @@ async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
     assert_eq!(a.shared_read(&svc, 12, 5).await.unwrap(), b"after");
 }
 
+#[tokio::test]
+async fn the_creator_may_open_its_service_for_local_mapping_and_a_late_joiner_reads_earlier_bytes()
+{
+    let s = Server::start().await;
+    let scoped = |tenant: &'static str| {
+        let s = &s;
+        async move {
+            let c =
+                s.client()
+                    .with_dev_scopes(&["service:create", "service:read", "service:write"]);
+            c.connect().await.unwrap();
+            c.authenticate(tenant, auth::api_key("x".to_string()))
+                .await
+                .unwrap()
+        }
+    };
+    // The creator holds no `service:admin` scope of its own, yet may open its service for local mapping (README: "the creator").
+    let creator = scoped("t_obs").await;
+    let svc = creator.create_service("obs", 4096).await.unwrap();
+    assert!(creator.set_local_mapping(&svc, true).await.unwrap());
+    // Control: another member with the same scopes, granted write on the service, is refused the same call.
+    let other = scoped("t_obs").await;
+    creator
+        .grant(other.client().id(), Some(&svc), &["service:write"])
+        .await
+        .unwrap();
+    assert!(
+        other.set_local_mapping(&svc, false).await.is_err(),
+        "a member that is not the creator and holds no service:admin is refused"
+    );
+
+    // A member that opens a mirror after another member flushed sees those bytes at once, before any poll.
+    let a = s.session("t_obs2").await;
+    let svc = a.create_service("late", 4096).await.unwrap();
+    a.open_remote(&svc).await.unwrap();
+    a.shared_write(&svc, 8, b"hello").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    let b = s.session("t_obs2").await;
+    b.open_remote(&svc).await.unwrap();
+    assert_eq!(b.shared_read(&svc, 8, 5).await.unwrap(), b"hello");
+    // Nothing is pending afterwards: the earlier bytes arrived with the open, not as an update.
+    assert!(!b.poll_shared_updates(Duration::from_secs(1)).await.unwrap());
+}
+
 // ---- mTLS (commy 0.29.0: a client certificate naming `commy://<tenant>/<client_id>` is the login) ----
 
 struct MtlsPki {

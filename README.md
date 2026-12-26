@@ -71,7 +71,7 @@ session.shared_write(&service_id, 8, b"hello").await?; // nothing is sent yet
 session.flush_shared(&service_id).await?; // reports the changed ranges to the server
 
 // Other members' writes arrive as range updates. A remote mirror applies the bytes; a locally mapped file already
-// holds them, so only its record of changed ranges is updated. Either way they are not sent back to the writer.
+// holds them, so only its record of changed ranges is updated. Either way they are not sent back to the writer. A member that opens the service after others flushed sees their bytes at once, before any poll; `poll_shared_updates` reports later changes only.
 // `poll_shared_updates` waits at most the given `Duration` and returns `true` when it applied something
 // (`false`: no other member's change was applied before the timeout). Your own writes are never sent back to you,
 // so for the only writer it times out and returns `false`. `shared_read` returns a `Vec<u8>`.
@@ -83,7 +83,8 @@ if session.poll_shared_updates(Duration::from_secs(1)).await? {
 # }
 ```
 
-A service is closed to local mapping until a member holding `service:admin` on it opens it with `Session::set_local_mapping(&service_id, true)`.
+A service is closed to local mapping until a member holding `service:admin` on it, or the member that created it, opens it with `Session::set_local_mapping(&service_id, true)`
+(e2e `the_creator_may_open_its_service_for_local_mapping_and_a_late_joiner_reads_earlier_bytes`: a creator with only `service:create`, `service:read` and `service:write` may; a granted member without `service:admin` is refused).
 Resizing a service and removing a member's access replace the file ("rotation"); [ARCHITECTURE.md](ARCHITECTURE.md) explains how
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
 Removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis; a member that had
@@ -98,8 +99,12 @@ already mapped the old file keeps what it had read. A member's client id is `ses
 let member_id = member.client().id().to_string();
 admin.grant(&member_id, Some(&service_id), &["service:write"]).await?;
 admin.revoke(&member_id, Some(&service_id), &[]).await?;
-if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
-    admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused
+for _ in 0..20 {
+    // One event per call; others (such as `Loss`) can arrive first, so poll until the commit.
+    if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
+        admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused
+        break;
+    }
 }
 # Ok(())
 # }
