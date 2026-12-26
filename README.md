@@ -103,7 +103,7 @@ admin.revoke(&member_id, Some(&service_id), &[]).await?;
 for _ in 0..20 {
     // One event per call; others (such as `Loss`) can arrive first, and a timeout returns `SharedEvent::None`, so poll until the commit.
     if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
-        admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused; the service id stays the same
+        admin.complete_rotation(&commit).await?; // until this returns, your `flush_shared` is refused (`InvalidRequest`; a write only changes your own copy); the service id stays the same
         break;
     }
 }
