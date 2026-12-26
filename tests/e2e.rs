@@ -721,6 +721,52 @@ async fn removing_a_member_moves_the_member_who_stays_to_a_new_file() {
     assert_eq!(a.shared_read(&svc, 12, 5).await.unwrap(), b"after");
 }
 
+/// What the removed member's own later calls return after the member who stays has switched to the new file: its
+/// local read, write and flush find the service gone, and a new `open_remote` is refused by the server. (Its write
+/// is refused by the SDK before anything is sent, so this does not show what the server would do with one.)
+#[tokio::test]
+async fn a_removed_member_cannot_use_the_service_afterwards() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let (a, b, svc) = rotation_rig(&s, "t_removed_after").await;
+    a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
+    let mut committed = None;
+    for _ in 0..20 {
+        if let SharedEvent::RotationCommit(c) = a.poll_shared_events(WAIT).await.unwrap() {
+            committed = Some(c);
+            break;
+        }
+    }
+    a.complete_rotation(&committed.expect("the member who stays gets a RotationCommit"))
+        .await
+        .unwrap();
+    for _ in 0..20 {
+        if let SharedEvent::Loss(_) = b.poll_shared_events(WAIT).await.unwrap() {
+            break;
+        }
+    }
+    a.shared_write(&svc, 12, b"after").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    assert!(matches!(
+        b.shared_read(&svc, 12, 5).await,
+        Err(CommyError::NotFound(_))
+    ));
+    assert!(matches!(
+        b.shared_write(&svc, 20, b"evil!").await,
+        Err(CommyError::NotFound(_))
+    ));
+    assert!(matches!(
+        b.flush_shared(&svc).await,
+        Err(CommyError::NotFound(_))
+    ));
+    assert!(matches!(
+        b.open_remote(&svc).await,
+        Err(CommyError::PermissionDenied(_))
+    ));
+    // Nothing the removed member tried reached the file the member who stays reads.
+    assert_eq!(a.shared_read(&svc, 20, 5).await.unwrap(), vec![0u8; 5]);
+}
+
 #[tokio::test]
 async fn the_creator_may_open_its_service_for_local_mapping_and_a_late_joiner_reads_earlier_bytes()
 {
