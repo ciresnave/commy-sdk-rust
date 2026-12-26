@@ -90,7 +90,7 @@ Resizing a service and removing a member's access replace the file ("rotation");
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
 Removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis; a member that had
 already mapped the old file keeps what it had read. A member's client id is `session.client().id()`. A member that authenticated with no scopes holds nothing on a service until an administrator grants it
-(`grant(client_id, Some(&service_id), &["service:write"])`); `revoke(client_id, Some(&service_id), &[])` removes it again. A member who stays
+(`grant(client_id, Some(&service_id), &["service:write"])`); until then its `open_remote` fails with `CommyError::PermissionDenied` (e2e `a_client_without_a_grant_is_denied_until_granted_and_again_after_revocation`); `revoke(client_id, Some(&service_id), &[])` removes it again. A member who stays
 (the administrator who revokes is one) receives a `RotationCommit` from `poll_shared_events` and switches with `Session::complete_rotation`:
 
 ```rust,no_run
@@ -101,7 +101,7 @@ let member_id = member.client().id().to_string();
 admin.grant(&member_id, Some(&service_id), &["service:write"]).await?;
 admin.revoke(&member_id, Some(&service_id), &[]).await?;
 for _ in 0..20 {
-    // One event per call; others (such as `Loss`) can arrive first, so poll until the commit.
+    // One event per call; others (such as `Loss`) can arrive first, and a timeout returns `SharedEvent::None`, so poll until the commit.
     if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
         admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused; the service id stays the same
         break;
