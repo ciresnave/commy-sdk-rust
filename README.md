@@ -87,7 +87,23 @@ A service is closed to local mapping until a member holding `service:admin` on i
 Resizing a service and removing a member's access replace the file ("rotation"); [ARCHITECTURE.md](ARCHITECTURE.md) explains how
 the SDK drains, fills and switches, and [API.md](API.md) lists every `Session` method.
 Removing a member's access moves the members who stay to a new file and removes the old one on a best-effort basis; a member that had
-already mapped the old file keeps what it had read. You remove a member with `session.revoke(client_id, Some(&service_id), &[])`. A member who stays receives a `RotationCommit` from `poll_shared_events` and switches with `Session::complete_rotation`.
+already mapped the old file keeps what it had read. A member's client id is `session.client().id()`. A member that authenticated with no scopes holds nothing on a service until an administrator grants it
+(`grant(client_id, Some(&service_id), &["service:write"])`); `revoke(client_id, Some(&service_id), &[])` removes it again. A member who stays
+(the administrator who revokes is one) receives a `RotationCommit` from `poll_shared_events` and switches with `Session::complete_rotation`:
+
+```rust,no_run
+# use std::time::Duration;
+# use commy_sdk_rust::client::SharedEvent;
+# async fn f(admin: commy_sdk_rust::Session, member: commy_sdk_rust::Session, service_id: String) -> commy_sdk_rust::Result<()> {
+let member_id = member.client().id().to_string();
+admin.grant(&member_id, Some(&service_id), &["service:write"]).await?;
+admin.revoke(&member_id, Some(&service_id), &[]).await?;
+if let SharedEvent::RotationCommit(commit) = admin.poll_shared_events(Duration::from_secs(1)).await? {
+    admin.complete_rotation(&commit).await?; // until this returns, a write on the old file is refused
+}
+# Ok(())
+# }
+```
 
 ## Where to read next
 
