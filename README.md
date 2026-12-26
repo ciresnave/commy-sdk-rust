@@ -137,6 +137,7 @@ Questions a first reader asks that this crate cannot answer, and where to read t
 `cargo test` runs the unit and integration tests, including the `commy-wire` golden vectors
 (`tests/wire_vectors.rs`). `tests/e2e.rs` (feature `e2e`, `COMMY_BIN` naming a built `commy` binary) runs the SDK against the real
 server; CI does this on six platforms.
+CI builds that server from commy 0.35.0 (commit `38203f0`); the e2e run in this repository's last README check also ran against commy 0.35.5.
 
 ## Licence
 
