@@ -8,6 +8,7 @@ version is one number for the whole project, and while it is below 1.0 the minor
 
 - Docs: the README says how a second member joins an existing service (`Session::get_service(name)`, then its `id`), names `Session::revoke`, and says the member who stays gets the `RotationCommit` from `poll_shared_events`. Compile-checked doctests cover the join line and the grant, revoke and rotation-commit calls. Also stated: the creator may open its service for local mapping, and a member that opens a service later sees earlier flushed bytes at once (new e2e test).
 - Docs: `ROADMAP.md` rows `mtls-credential` and `drop-chrono` now say which release shipped them (0.22.0, 0.20.0) instead of "on branch".
+- Docs: the `plat-trap-gaps` row in `ROADMAP.md` now lists only the open items, with the tested set taken from the dirty-ranges README and its CI run 51471498301 (one job cancelled). The README also names the commy versions CI builds (0.35.0) and the e2e ran against (0.35.5).
 
 ## [0.23.11] - 2026-12-26 (allocated by pm-assist; docs and tests, not breaking)
 
