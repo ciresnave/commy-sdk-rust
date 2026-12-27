@@ -157,3 +157,10 @@ fn the_pre_1_0_status_matches_the_crate_version() {
         read("CHANGELOG.md").contains("while it is below 1.0 the minor number is the breaking one")
     );
 }
+
+/// README: a `Session` is `Clone`, `Send` and `Sync`.
+#[test]
+fn a_session_is_clone_send_and_sync() {
+    fn assert_all<T: Clone + Send + Sync>() {}
+    assert_all::<commy_sdk_rust::Session>();
+}

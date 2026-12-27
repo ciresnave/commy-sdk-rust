@@ -392,6 +392,11 @@ async fn a_client_without_a_grant_is_denied_until_granted_and_again_after_revoca
         .authenticate("t_denied", auth::api_key("x".to_string()))
         .await
         .unwrap();
+    // Looking the service up by name is refused too, until a grant.
+    assert!(matches!(
+        bob.get_service("svc").await,
+        Err(CommyError::PermissionDenied(_))
+    ));
     let denied = bob.open_remote(&svc).await.unwrap_err();
     assert!(
         matches!(denied, CommyError::PermissionDenied(_)),
@@ -767,6 +772,160 @@ async fn a_removed_member_cannot_use_the_service_afterwards() {
     assert_eq!(a.shared_read(&svc, 20, 5).await.unwrap(), vec![0u8; 5]);
 }
 
+/// README: a read or write past the end of the service is refused; a write reaches other members only once its
+/// writer has flushed.
+#[tokio::test]
+async fn bounds_are_enforced_and_a_write_is_seen_by_others_only_after_the_flush() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let a = s.session("t_edges").await;
+    let b = s.session("t_edges").await;
+    let svc = a.create_service("svc", 8192).await.unwrap();
+    a.open_remote(&svc).await.unwrap();
+    b.open_remote(&svc).await.unwrap();
+    assert!(matches!(
+        a.shared_write(&svc, 8190, b"hello").await,
+        Err(CommyError::InvalidOffset(_))
+    ));
+    assert!(matches!(
+        a.shared_write(&svc, 8192, b"x").await,
+        Err(CommyError::InvalidOffset(_))
+    ));
+    assert!(matches!(
+        a.shared_read(&svc, 8190, 5).await,
+        Err(CommyError::InvalidOffset(_))
+    ));
+    // Control: the last byte is inside the file.
+    a.shared_write(&svc, 8191, b"x").await.unwrap();
+    a.shared_write(&svc, 8, b"hi").await.unwrap();
+    assert!(!b
+        .poll_shared_updates(std::time::Duration::from_millis(500))
+        .await
+        .unwrap());
+    a.flush_shared(&svc).await.unwrap();
+    assert!(b.poll_shared_updates(WAIT).await.unwrap());
+    assert_eq!(b.shared_read(&svc, 8, 2).await.unwrap(), b"hi");
+}
+
+/// README: a member holding only `service:read` can open and read; its flush is refused and nothing it wrote reaches
+/// the others. (Its write stays in its own mirror.)
+#[tokio::test]
+async fn a_read_only_member_reads_but_its_flush_is_refused() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let a = s.session("t_ro").await;
+    let svc = a.create_service("svc", 8192).await.unwrap();
+    a.open_remote(&svc).await.unwrap();
+    a.shared_write(&svc, 8, b"hi").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    let c = {
+        let cl = s.client().with_dev_scopes(&["service:read"]);
+        cl.connect().await.unwrap();
+        cl.authenticate("t_ro", auth::api_key("x".to_string()))
+            .await
+            .unwrap()
+    };
+    a.grant(c.client().id(), Some(&svc), &["service:read"])
+        .await
+        .unwrap();
+    c.open_remote(&svc).await.unwrap();
+    assert_eq!(c.shared_read(&svc, 8, 2).await.unwrap(), b"hi");
+    c.shared_write(&svc, 20, b"zz").await.unwrap();
+    assert!(matches!(
+        c.flush_shared(&svc).await,
+        Err(CommyError::PermissionDenied(_))
+    ));
+    assert!(!a.poll_shared_updates(WAIT).await.unwrap());
+    assert_eq!(a.shared_read(&svc, 20, 2).await.unwrap(), vec![0u8; 2]);
+}
+
+/// README: every member who stays gets the `RotationCommit`; the removed member gets only a `Loss`. Until a member has
+/// called `complete_rotation`, its flush is refused (its write stays in its own mirror).
+#[tokio::test]
+async fn with_three_members_both_who_stay_get_the_same_commit_and_the_removed_one_a_loss() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let a = Arc::new(s.session("t_three").await);
+    let b = Arc::new(s.session("t_three").await);
+    let c = Arc::new(s.session("t_three").await);
+    let svc = a.create_service("svc", 8192).await.unwrap();
+    for m in [&a, &b, &c] {
+        m.open_remote(&svc).await.unwrap();
+    }
+    a.shared_write(&svc, 10, b"old layout").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    assert!(b.poll_shared_updates(WAIT).await.unwrap());
+    assert!(c.poll_shared_updates(WAIT).await.unwrap());
+    a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
+
+    async fn events(m: &Session) -> Vec<SharedEvent> {
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            match m.poll_shared_events(Duration::from_secs(1)).await.unwrap() {
+                SharedEvent::None => {}
+                e => seen.push(e),
+            }
+        }
+        seen
+    }
+    let (ea, eb, ec) = (events(&a).await, events(&b).await, events(&c).await);
+    let commit = |v: &[SharedEvent]| match v {
+        [SharedEvent::RotationCommit(c)] => c.clone(),
+        other => panic!("a member who stays must get exactly one RotationCommit, got {other:?}"),
+    };
+    let (ca, cc) = (commit(&ea), commit(&ec));
+    assert_eq!(ca.rotation_id, cc.rotation_id);
+    assert_eq!(ca.new_file_id, cc.new_file_id);
+    assert!(matches!(&eb[..], [SharedEvent::Loss(l)] if l.kind == commy_wire::LossKind::Revoked));
+
+    // Before it has switched, a stayer's flush is refused; after `complete_rotation` it goes through.
+    c.shared_write(&svc, 30, b"c").await.unwrap();
+    assert!(matches!(
+        c.flush_shared(&svc).await,
+        Err(CommyError::InvalidRequest(_))
+    ));
+    c.complete_rotation(&cc).await.unwrap();
+    a.complete_rotation(&ca).await.unwrap();
+    a.shared_write(&svc, 31, b"a").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+}
+
+/// README: a locally mapped member that is removed is told `Loss` and the SDK drops its mapping, so its reads then
+/// fail; and the dev server accepts a login to a tenant it has never seen.
+#[tokio::test]
+async fn a_removed_locally_mapped_member_loses_its_mapping_and_the_dev_server_takes_any_tenant() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let (a, b, svc) = local_rig(&s, "t_lk").await;
+    a.open_shared(&svc).await.unwrap().unwrap();
+    b.open_shared(&svc).await.unwrap().unwrap();
+    a.shared_write(&svc, 10, b"local").await.unwrap();
+    a.flush_shared(&svc).await.unwrap();
+    assert!(b.poll_shared_updates(WAIT).await.unwrap());
+    assert_eq!(b.shared_read(&svc, 10, 5).await.unwrap(), b"local");
+    a.revoke(b.client().id(), Some(&svc), &[]).await.unwrap();
+    let mut told = false;
+    for _ in 0..8 {
+        if let SharedEvent::Loss(l) = b.poll_shared_events(Duration::from_secs(1)).await.unwrap() {
+            assert_eq!(l.kind, commy_wire::LossKind::Revoked);
+            told = true;
+            break;
+        }
+    }
+    assert!(told, "the removed member must be told it lost the service");
+    assert!(matches!(
+        b.shared_read(&svc, 10, 5).await,
+        Err(CommyError::NotFound(_))
+    ));
+    // A dev server (development authentication on) accepts a tenant it has never seen.
+    let fresh = s.client();
+    fresh.connect().await.unwrap();
+    fresh
+        .authenticate("t_never_seen_before", auth::api_key("x".to_string()))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn the_creator_may_open_its_service_for_local_mapping_and_a_late_joiner_reads_earlier_bytes()
 {
@@ -1024,4 +1183,120 @@ async fn a_tenant_admin_reads_its_own_verified_audit_log_and_others_cannot() {
         nobody.read_audit(None, None).await,
         Err(commy_sdk_rust::CommyError::PermissionDenied(_))
     ));
+}
+
+#[tokio::test]
+async fn get_service_needs_the_credential_scope_service_read_and_no_grant_replaces_it() {
+    use commy_sdk_rust::CommyError;
+    let s = Server::start().await;
+    let admin = s.session("t_lookup").await;
+    let svc = admin.create_service("svc", 4096).await.unwrap();
+
+    // No credential scopes: refused whatever the service grants.
+    let bob = s.client().with_dev_scopes(&[]);
+    bob.connect().await.unwrap();
+    let bob = bob
+        .authenticate("t_lookup", auth::api_key("k0".to_string()))
+        .await
+        .unwrap();
+    admin
+        .grant(
+            bob.client().id(),
+            Some(&svc),
+            &["service:read", "service:write", "service:admin"],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        bob.get_service("svc").await,
+        Err(CommyError::PermissionDenied(_))
+    ));
+
+    // Only `service:create` as a credential scope: refused too.
+    let carol = s.client().with_dev_scopes(&["service:create"]);
+    carol.connect().await.unwrap();
+    let carol = carol
+        .authenticate("t_lookup", auth::api_key("k1".to_string()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        carol.get_service("svc").await,
+        Err(CommyError::PermissionDenied(_))
+    ));
+
+    // The credential scope `service:read` finds it, with no grant at all.
+    let dave = s.client().with_dev_scopes(&["service:read"]);
+    dave.connect().await.unwrap();
+    let dave = dave
+        .authenticate("t_lookup", auth::api_key("k2".to_string()))
+        .await
+        .unwrap();
+    assert_eq!(dave.get_service("svc").await.unwrap().id, svc);
+}
+
+/// README: a stayer that does not poll for a while still gets the commit when it does (the server sends it
+/// once to each member connected at the switch; it waits in the connection until it is read).
+#[tokio::test]
+async fn a_stayer_that_polls_late_still_gets_the_commit() {
+    let s = Server::start().await;
+    let a = s.session("t_late").await;
+    let b = s.session("t_late").await;
+    let c = s.session("t_late").await;
+    let svc = a.create_service("svc", 4096).await.unwrap();
+    for m in [&a, &b, &c] {
+        m.open_remote(&svc).await.unwrap();
+    }
+    a.revoke(c.client().id(), Some(&svc), &[]).await.unwrap();
+    // `b` does nothing for a while; the commit waits for it.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut commit = None;
+    for _ in 0..6 {
+        if let SharedEvent::RotationCommit(x) =
+            b.poll_shared_events(Duration::from_secs(1)).await.unwrap()
+        {
+            commit = Some(x);
+            break;
+        }
+    }
+    let commit = commit.expect("a late poll still gets the commit");
+    b.complete_rotation(&commit).await.unwrap();
+    b.shared_write(&svc, 0, b"after").await.unwrap();
+    b.flush_shared(&svc).await.unwrap();
+}
+
+/// README: `service:admin` is a grant string, and a member that holds it can grant others on that service.
+#[tokio::test]
+async fn a_service_admin_grant_lets_a_member_grant_others_and_a_plain_member_cannot() {
+    let s = Server::start().await;
+    let admin = s.session("t_adm").await;
+    let svc = admin.create_service("svc", 4096).await.unwrap();
+    let mut ms = Vec::new();
+    for i in 0..2 {
+        let c = s.client().with_dev_scopes(&[]);
+        c.connect().await.unwrap();
+        ms.push(
+            c.authenticate("t_adm", auth::api_key(format!("k{i}")))
+                .await
+                .unwrap(),
+        );
+    }
+    let (bob, carol) = (&ms[0], &ms[1]);
+    admin
+        .grant(bob.client().id(), Some(&svc), &["service:admin"])
+        .await
+        .unwrap();
+    // Control: carol holds nothing, so her grant is refused.
+    assert!(carol
+        .grant(bob.client().id(), Some(&svc), &["service:read"])
+        .await
+        .is_err());
+    bob.grant(carol.client().id(), Some(&svc), &["service:read"])
+        .await
+        .expect("a service admin may grant");
+    let got = admin
+        .list_grants(Some(carol.client().id()), None)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].permissions, ["service:read"]);
 }
