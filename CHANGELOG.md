@@ -4,7 +4,7 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
-## [Unreleased]
+## [0.23.12] - 2026-12-27 (allocated by pm-assist; docs and tests, not breaking)
 
 - Docs: the README says how a second member joins an existing service (`Session::get_service(name)`, then its `id`), names `Session::revoke`, and says the member who stays gets the `RotationCommit` from `poll_shared_events`. Compile-checked doctests cover the join line and the grant, revoke and rotation-commit calls. Also stated: the creator may open its service for local mapping, and a member that opens a service later sees earlier flushed bytes at once (new e2e test).
 - Tests: a new end-to-end test, `a_removed_member_cannot_use_the_service_afterwards`, covers what a removed member's own later calls return after the member who stays has switched (its read, write and flush find the service gone; `open_remote` is refused with `PermissionDenied`).
