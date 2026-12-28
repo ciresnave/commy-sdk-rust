@@ -4,6 +4,12 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
+## 0.23.13 - 2026-12-28 (allocated by pm-assist; docs, tests and CI, not breaking)
+
+- Docs and tests: the README now says a write reaches other members only after `flush_shared`, that a read or write past the end of a service returns `InvalidOffset`, that a member with only `service:read` can read but its flush is refused, and that a `Session` is `Clone + Send + Sync`; each is backed by a new test (`bounds_are_enforced_and_a_write_is_seen_by_others_only_after_the_flush`, `a_read_only_member_reads_but_its_flush_is_refused`, `a_session_is_clone_send_and_sync`). `docs/README-CLAIMS.md` maps each of 47 README sentences to its proof.
+- CI: a `test-targets` job builds and tests on x86_64 and aarch64 musl and on 32-bit i686 Linux. There is no i686 Windows leg: `aws-lc-sys` does not build there.
+- Dependencies: `Cargo.lock` takes tokio 1.55.1.
+
 ## [0.23.12] - 2026-12-27 (allocated by pm-assist; docs and tests, not breaking)
 
 - Docs: the README says how a second member joins an existing service (`Session::get_service(name)`, then its `id`), names `Session::revoke`, and says the member who stays gets the `RotationCommit` from `poll_shared_events`. Compile-checked doctests cover the join line and the grant, revoke and rotation-commit calls. Also stated: the creator may open its service for local mapping, and a member that opens a service later sees earlier flushed bytes at once (new e2e test).
