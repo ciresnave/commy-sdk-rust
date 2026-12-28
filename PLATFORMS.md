@@ -3,6 +3,7 @@
 What has actually been run, and where. **TESTED** means a test or build ran on that platform and the evidence is
 named; **UNVERIFIED** means nobody has run it (no assumption is made either way). Updated 2026-10-20 at 0.11.5
 (commy R1 gate item 5: every OS and architecture named as TESTED or UNVERIFIED).
+The musl and 32-bit Linux rows were updated 2026-12-28 at 0.23.13.
 
 ## Library and unit/integration tests (`cargo test`)
 
@@ -16,7 +17,11 @@ named; **UNVERIFIED** means nobody has run it (no assumption is made either way)
 | Linux aarch64 glibc (ubuntu-24.04-arm) | TESTED | CI `test (ubuntu-24.04-arm)`, CI run 40128032360 on PR #47 |
 | Windows arm64 (windows-11-arm) | TESTED | CI `test (windows-11-arm)`, same run |
 | macOS Intel (macos-15-intel) | TESTED | CI `test (macos-15-intel)`, same run |
-| Linux musl, aarch64 musl, FreeBSD and other BSDs, 32-bit targets | UNVERIFIED | no job, no local run |
+| Linux x86_64 musl (`x86_64-unknown-linux-musl`) | TESTED (not e2e) | CI `test (x86_64-unknown-linux-musl)`, CI run 52213195709 on main 8fddb6c: lib, integration and doc tests |
+| Linux aarch64 musl (`aarch64-unknown-linux-musl`) | TESTED (not e2e) | CI `test (aarch64-unknown-linux-musl)`, same run |
+| 32-bit Linux x86 glibc (`i686-unknown-linux-gnu`) | TESTED (not e2e) | CI `test (i686-unknown-linux-gnu)`, same run, on an x86_64 runner |
+| FreeBSD and other BSDs, other 32-bit targets | UNVERIFIED | no job, no local run |
+| 32-bit Windows (`i686-pc-windows-msvc`) | UNVERIFIED | no job: the dependency `aws-lc-sys` 0.48.0 does not build for it on a Windows host (see `ci.yml`) |
 
 CI also runs `cargo fmt --check`, `clippy -D warnings`, `cargo doc` (warnings denied) and `cargo deny`
 (advisories, licences, bans, sources) on ubuntu. Those are platform-independent.
@@ -56,8 +61,8 @@ authentication, a durable audit log) is not tested here.
 | Windows x86_64 | TESTED | lib tests in CI `test (windows-latest)`; local-mode e2e with the trap run locally |
 | macOS Apple Silicon | TESTED | CI `test (macos-latest)` and `e2e (macos-latest)` with the trap, CI run 40139937817 on PR #51 (head 78b2df0) |
 | Linux aarch64 glibc; Windows arm64; macOS Intel | TESTED | CI `test` and `e2e` legs on those runners, same run (the e2e write-trap test passes on all of them) |
-| Linux aarch64 musl | UNVERIFIED in the SDK | `dirty-ranges` lists it UNVERIFIED too; this crate has not run on it |
-| NetBSD, OpenBSD, Linux with 64 KiB pages, 32-bit targets | UNVERIFIED | no job, no local run |
+| Linux x86_64 musl, Linux aarch64 musl, `i686-unknown-linux-gnu` | TESTED (lib tests only, no e2e) | the trapped-write lib tests in CI `test (<target>)`, CI run 52213195709 on main 8fddb6c |
+| NetBSD, OpenBSD, Linux with 64 KiB pages, other 32-bit targets | UNVERIFIED | no job, no local run |
 
 Limits that come with the trap (from `dirty-ranges`; its README has the per-OS conformance table):
 
