@@ -72,9 +72,9 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - name: musl tools and 32-bit C runtime
+      - name: musl tools (and the 32-bit C runtime on i686; arm64 has no gcc-multilib)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-multilib
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools ${{ startsWith(matrix.target, 'i686') && 'gcc-multilib' || '' }}
       # `aws-lc-sys` compiles C for the target: on musl that needs musl-gcc as the target's C compiler (auth-framework's release job sets the same
       # variable for its aarch64 musl build). Unproven until a runner log shows it.
       - name: musl C compiler
