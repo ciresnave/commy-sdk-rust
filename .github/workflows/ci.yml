@@ -81,6 +81,17 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
+      # e2e: the server is a separate process, so a host build of commy serves the target's test binary.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ciresnave/commy
+          ref: 38203f09bcb87985675e66c6b2006a2bb02652b4 # commy 0.35.0
+          path: commy
+      - run: cargo build --locked --bin commy
+        working-directory: commy
+      - run: cargo test --locked --features e2e --target ${{ matrix.target }} --test e2e -- --test-threads=1
+        env:
+          COMMY_BIN: ${{ github.workspace }}/commy/target/debug/commy
 
   e2e:
     name: e2e (real commy server)
