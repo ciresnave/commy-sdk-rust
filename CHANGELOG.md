@@ -4,7 +4,7 @@ All notable changes to this crate. The format follows [Keep a Changelog](https:/
 version is one number for the whole project, and while it is below 1.0 the minor number is the breaking one.
 `ROADMAP.md` has the longer account of each item.
 
-## Unreleased (docs and CI, not breaking)
+## 0.23.14 - 2026-12-29 (allocated by pm-assist; docs and CI, not breaking)
 
 - CI: the `test-targets` legs also run the e2e suite, against a host build of the commy server.
 - Docs: `PLATFORMS.md` and the `plat-trap-gaps` row in `ROADMAP.md` now record x86_64 musl, aarch64 musl and i686 Linux as tested by the lib, integration, doc and e2e tests.
